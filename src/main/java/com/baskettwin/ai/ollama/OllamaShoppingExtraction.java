@@ -6,17 +6,17 @@ import com.baskettwin.ai.mock.MockShoppingListExtractionProvider;
 import com.baskettwin.product.ProductNormalizer;
 import java.math.BigDecimal;
 import java.util.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name = "app.ai-provider", havingValue = "ollama")
+@ConditionalOnExpression("'${app.ai-provider}' == 'ollama' or '${app.ai-provider}' == 'openrouter'")
 public class OllamaShoppingExtraction implements ShoppingListExtractionProvider {
-  private final OllamaClient client;
+  private final ModelClient client;
   private final MockShoppingListExtractionProvider parser =
       new MockShoppingListExtractionProvider();
 
-  public OllamaShoppingExtraction(OllamaClient client) {
+  public OllamaShoppingExtraction(ModelClient client) {
     this.client = client;
   }
 
@@ -110,7 +110,7 @@ public class OllamaShoppingExtraction implements ShoppingListExtractionProvider 
             "REVIEW_REQUIRED",
             items.isEmpty()
                 ? "No readable items found. Enter items manually or try a clearer photo."
-                : "Read by the local AI. Check every item and quantity; confidence is not"
+                : "Read by AI. Check every item and quantity; confidence is not"
                     + " calibrated."));
   }
 }

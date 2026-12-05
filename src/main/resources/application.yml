@@ -40,6 +40,10 @@ management:
       show-details: never
 app:
   ai-provider: ${AI_PROVIDER:mock}
+  openrouter:
+    api-key: ${OPENROUTER_API_KEY:}
+    model: ${OPENROUTER_MODEL:deepseek/deepseek-v4.1-flash}
+    timeout-seconds: ${OPENROUTER_TIMEOUT_SECONDS:90}
   ollama:
     url: ${OLLAMA_URL:http://localhost:11434}
     model: ${OLLAMA_MODEL:qwen3-vl:2b-instruct-q4_K_M}

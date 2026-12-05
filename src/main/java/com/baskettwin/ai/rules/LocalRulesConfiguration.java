@@ -3,11 +3,11 @@ package com.baskettwin.ai.rules;
 import com.baskettwin.ai.contract.*;
 import com.baskettwin.ai.dto.AiModels.*;
 import java.util.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.*;
 
 @Configuration
-@ConditionalOnProperty(name = "app.ai-provider", havingValue = "ollama")
+@ConditionalOnExpression("'${app.ai-provider}' == 'ollama' or '${app.ai-provider}' == 'openrouter'")
 public class LocalRulesConfiguration {
   @Bean PreferenceInferenceProvider evidencePreferences() {
     return observations -> observations.stream().map(o -> new InferredPreference(o.productId(), o.category(),

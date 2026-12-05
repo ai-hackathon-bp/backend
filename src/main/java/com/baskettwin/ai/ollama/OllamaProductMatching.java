@@ -4,16 +4,16 @@ import com.baskettwin.ai.contract.ProductMatchingProvider;
 import com.baskettwin.ai.dto.AiModels.*;
 import com.baskettwin.ai.rules.CatalogMatchingRules;
 import java.util.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name = "app.ai-provider", havingValue = "ollama")
+@ConditionalOnExpression("'${app.ai-provider}' == 'ollama' or '${app.ai-provider}' == 'openrouter'")
 public class OllamaProductMatching implements ProductMatchingProvider {
-  private final OllamaClient client;
+  private final ModelClient client;
   private final CatalogMatchingRules rules = new CatalogMatchingRules();
 
-  public OllamaProductMatching(OllamaClient client) {
+  public OllamaProductMatching(ModelClient client) {
     this.client = client;
   }
 
@@ -78,14 +78,14 @@ public class OllamaProductMatching implements ProductMatchingProvider {
     String type =
         selected == null
             ? "UNRESOLVED"
-            : personal.isEmpty() ? "LOCAL_AI_GUESS" : "LOCAL_AI_PERSONALIZED";
+            : personal.isEmpty() ? (client.remote() ? "CLOUD_AI_GUESS" : "LOCAL_AI_GUESS") : (client.remote() ? "CLOUD_AI_PERSONALIZED" : "LOCAL_AI_PERSONALIZED");
     String explanation =
         selected == null
             ? "No compatible catalog match. Please choose or clarify the item."
             : personal.isEmpty()
-                ? "Local AI's closest catalog suggestion; no personal purchase evidence yet. Please"
+                ? "AI's closest catalog suggestion; no personal purchase evidence yet. Please"
                     + " review."
-                : "Local AI matched your request using your saved preferences or confirmed purchase"
+                : "AI matched your request using your saved preferences or confirmed purchase"
                     + " evidence. Please review the product and package.";
     if (selected != null && !in.unit().equals("PIECE"))
       explanation +=

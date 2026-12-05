@@ -15,7 +15,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Component
 @ConditionalOnProperty(name = "app.ai-provider", havingValue = "ollama")
-public class OllamaClient {
+public class OllamaClient implements ModelClient {
   private final ObjectMapper json;
   private final URI endpoint;
   private final String model;
@@ -106,7 +106,7 @@ public class OllamaClient {
   static ResponseStatusException invalid() {
     return new ResponseStatusException(
         HttpStatus.BAD_GATEWAY,
-        "The local AI returned an incomplete result. Try a clearer image or enter the details"
+        "The AI returned an incomplete result. Try a clearer image or enter the details"
             + " manually.");
   }
 

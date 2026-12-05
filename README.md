@@ -1,6 +1,6 @@
 # BasketTwin backend
 
-Java 21, Spring Boot, Maven, MariaDB and Flyway. Owns the shopping calculation, authenticated receipt feedback loop, private uploads and persistent Digital Twin. Five provider interfaces support local Ollama extraction/matching and deterministic evidence/pricing rules; explicit mock mode remains available for tests.
+Java 21, Spring Boot, Maven, MariaDB and Flyway. Owns the shopping calculation, authenticated receipt feedback loop, private uploads and persistent Digital Twin. Five provider interfaces support OpenRouter DeepSeek cloud and optional local Ollama extraction/matching and deterministic evidence/pricing rules; explicit mock mode remains available for tests.
 
 Follow [the full setup and demo guide](https://github.com/ai-hackathon-bp/database) to clone all four repositories side by side and run Docker Compose. Compose applies the authoritative migrations in `src/main/resources/db/migration` automatically.
 
@@ -19,4 +19,7 @@ Use the database `compose.live.yaml` overlay or `scripts/start-live-data.sh`. Fl
 
 
 ## Complete catalogs and personalized matching
-Full live refresh now follows all public API pages and product sitemaps with durable resume and coverage counts; `/dev` exposes completion and failures. The live startup script in database enables local AI for typed lists and images by default. Hungarian quantities and per-user saved defaults/confirmed history guide real catalog suggestions; no-history matches are labeled guesses. See [live data](https://github.com/ai-hackathon-bp/database/blob/main/docs/LIVE_DATA.md) and [AI contracts](https://github.com/ai-hackathon-bp/database/blob/main/docs/AI_INTEGRATION.md). Run `frontend/scripts/verify-personalized-ai.mjs` against the live AI stack for actual inference checks.
+Full live refresh now follows all public API pages and product sitemaps with durable resume and coverage counts; `/dev` exposes completion and failures. The live startup script in database enables DeepSeek cloud AI for typed lists and images by default. Hungarian quantities and per-user saved defaults/confirmed history guide real catalog suggestions; no-history matches are labeled guesses. See [live data](https://github.com/ai-hackathon-bp/database/blob/main/docs/LIVE_DATA.md) and [AI contracts](https://github.com/ai-hackathon-bp/database/blob/main/docs/AI_INTEGRATION.md). Run `frontend/scripts/verify-personalized-ai.mjs` against the live AI stack for actual inference checks.
+
+## Default cloud provider
+Use the database cloud overlay with server-only `OPENROUTER_API_KEY`. DeepSeek V4.1 Flash handles images, text and owner-context matching through shared validated providers; the older Ollama-prefixed provider class names are internal compatibility names. See database/docs/CLOUD_AI.md. No schema migration is required.

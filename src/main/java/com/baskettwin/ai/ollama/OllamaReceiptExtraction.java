@@ -7,16 +7,16 @@ import com.baskettwin.product.ProductNormalizer;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 @Component
-@ConditionalOnProperty(name = "app.ai-provider", havingValue = "ollama")
+@ConditionalOnExpression("'${app.ai-provider}' == 'ollama' or '${app.ai-provider}' == 'openrouter'")
 public class OllamaReceiptExtraction implements ReceiptExtractionProvider {
-  private final OllamaClient client;
-  public OllamaReceiptExtraction(OllamaClient client) { this.client = client; }
+  private final ModelClient client;
+  public OllamaReceiptExtraction(ModelClient client) { this.client = client; }
   public ReceiptExtraction extract(ExtractionInput in) {
     if (in.image() == null) {
       if (in.fixture() != null) return new MockReceiptExtractionProvider().extract(in);
@@ -47,7 +47,7 @@ public class OllamaReceiptExtraction implements ReceiptExtractionProvider {
     return new ReceiptExtraction(AiJson.text(r, "storeName", 150, true), null, purchased, "HUF",
         AiJson.decimal(r, "total", BigDecimal.ZERO, new BigDecimal("100000000")), items,
         new Metadata(.5, client.provider(), false, List.of(), true, "REVIEW_REQUIRED",
-            "Read by the local AI. Check all amounts and choose catalog products before confirming. Confidence is not calibrated."
+            "Read by AI. Check all amounts and choose catalog products before confirming. Confidence is not calibrated."
             + (unknownDate ? " Date unreadable: today's date is a placeholder; correct it." : "")));
   }
 }

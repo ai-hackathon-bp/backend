@@ -108,7 +108,8 @@ public class ComparisonService {
           matched++;
           if ("PURCHASE_HISTORY".equals(item.get("matchType"))
               || "EXPLICIT".equals(item.get("matchType"))
-              || "LOCAL_AI_PERSONALIZED".equals(item.get("matchType"))) personal++;
+              || "LOCAL_AI_PERSONALIZED".equals(item.get("matchType"))
+              || "CLOUD_AI_PERSONALIZED".equals(item.get("matchType"))) personal++;
           var p = (Map<String, Object>) item.get("product");
           if (p.containsKey("packageKnown") && !Db.bool(p, "packageKnown")) {
             line.put("priceStatus", "UNKNOWN_PACKAGE");
