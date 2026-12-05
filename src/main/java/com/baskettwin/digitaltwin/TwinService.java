@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TwinService {
   private final Db db;
+  @org.springframework.beans.factory.annotation.Autowired private ProfileService profiles;
   private final PreferenceInferenceProvider inference;
 
   public TwinService(Db db, PreferenceInferenceProvider inference) {
@@ -22,15 +23,18 @@ public class TwinService {
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     db.update("DELETE FROM twin_preferences WHERE user_id=? AND source='INFERRED'", user);
     db.update("DELETE FROM user_intent_aliases WHERE user_id=?", user);
+    db.update("DELETE FROM twin_semantic_profiles WHERE user_id=?", user);
     var events =
         db.rows(
-            "SELECT e.*,r.confirmed_at FROM purchase_events e JOIN receipts r ON r.id=e.receipt_id"
+            "SELECT e.*,r.confirmed_at,m.status FROM purchase_events e JOIN receipt_item_matches m"
+                + " ON m.receipt_item_id=e.receipt_item_id JOIN receipts r ON r.id=e.receipt_id"
                 + " JOIN digital_twins t ON t.user_id=e.user_id WHERE e.user_id=? AND (t.reset_at"
                 + " IS NULL OR r.confirmed_at>t.reset_at) ORDER BY e.purchased_at DESC",
             user);
     var grouped = new LinkedHashMap<Long, List<Map<String, Object>>>();
     for (var e : events)
-      grouped.computeIfAbsent(Db.id(e, "productId"), x -> new ArrayList<>()).add(e);
+      if (!"SUBSTITUTION".equals(e.get("status")))
+        grouped.computeIfAbsent(Db.id(e, "productId"), x -> new ArrayList<>()).add(e);
     for (var group : grouped.values()) {
       var first = group.getFirst();
       var receipts = group.stream().map(e -> Db.id(e, "receiptId")).distinct().toList();
@@ -65,7 +69,10 @@ public class TwinService {
               user,
               p.category(),
               p.productId(),
-              p.score(),
+              p.score()
+                  * (group.stream().allMatch(e -> "SUBSTITUTION".equals(e.get("status")))
+                      ? .15
+                      : 1),
               p.metadata().confidence(),
               p.count(),
               first.get("purchasedAt"));
@@ -75,7 +82,7 @@ public class TwinService {
             id,
             Db.id(e, "id"));
         String intent = Db.str(e, "intent");
-        if (!intent.isBlank())
+        if (!intent.isBlank() && !"SUBSTITUTION".equals(e.get("status")))
           db.update(
               "INSERT INTO user_intent_aliases(user_id,intent,product_id) VALUES(?,?,?) ON"
                   + " DUPLICATE KEY UPDATE observations=observations+1",
@@ -87,6 +94,15 @@ public class TwinService {
     db.update(
         "UPDATE digital_twins SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE"
             + " user_id=?",
+        user);
+    enqueue(user);
+  }
+
+  public void enqueue(long user) {
+    db.update(
+        "INSERT INTO twin_learning_jobs(user_id,target_version) SELECT user_id,version FROM"
+            + " digital_twins WHERE user_id=? ON DUPLICATE KEY UPDATE"
+            + " target_version=VALUES(target_version),status='PENDING',attempts=0,error_reason=NULL,available_at=CURRENT_TIMESTAMP(6),updated_at=CURRENT_TIMESTAMP(6)",
         user);
   }
 
@@ -134,12 +150,18 @@ public class TwinService {
             user));
     p.put(
         "confidenceNote", "Confidence is an uncalibrated heuristic based on confirmed purchases.");
+    profiles.enrich(user, p);
     return p;
   }
 
   @Transactional
   public void reset(long user) {
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
+    db.update("DELETE FROM twin_semantic_profiles WHERE user_id=?", user);
+    db.update("DELETE FROM twin_learning_jobs WHERE user_id=?", user);
+    db.update("DELETE FROM twin_association_overrides WHERE user_id=?", user);
+    db.update("DELETE FROM twin_brand_preferences WHERE user_id=?", user);
+    db.update("DELETE FROM twin_store_favorites WHERE user_id=?", user);
     db.update("DELETE FROM twin_preferences WHERE user_id=?", user);
     db.update("DELETE FROM user_product_feedback WHERE user_id=?", user);
     db.update("DELETE FROM user_intent_aliases WHERE user_id=?", user);

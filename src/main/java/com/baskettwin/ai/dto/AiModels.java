@@ -3,6 +3,7 @@ package com.baskettwin.ai.dto;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public final class AiModels {
   private AiModels() {}
@@ -78,7 +79,60 @@ public final class AiModels {
       List<Long> receiptIds,
       boolean explicitPreference,
       boolean rejected,
-      boolean packageKnown) {
+      boolean packageKnown,
+      Map<String, Object> currentOffer) {
+    public Candidate(
+        long productId,
+        String name,
+        String brand,
+        String category,
+        BigDecimal packageAmount,
+        String packageUnit,
+        int multipack,
+        String dietaryTags,
+        double historyScore,
+        int observationCount,
+        List<Long> receiptIds,
+        boolean explicitPreference,
+        boolean rejected,
+        boolean packageKnown) {
+      this(
+          productId,
+          name,
+          brand,
+          category,
+          packageAmount,
+          packageUnit,
+          multipack,
+          dietaryTags,
+          historyScore,
+          observationCount,
+          receiptIds,
+          explicitPreference,
+          rejected,
+          packageKnown,
+          null);
+    }
+
+    public Candidate withOffer(Map<String, Object> offer) {
+      return new Candidate(
+          productId,
+          name,
+          brand,
+          category,
+          packageAmount,
+          packageUnit,
+          multipack,
+          dietaryTags,
+          historyScore,
+          observationCount,
+          receiptIds,
+          explicitPreference,
+          rejected,
+          packageKnown,
+          offer);
+    }
+
     public Candidate(
         long productId,
         String name,

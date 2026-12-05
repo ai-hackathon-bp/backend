@@ -29,7 +29,7 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
           null,
           List.of(),
           "UNRESOLVED",
-          "No product meets these requirements. Please edit or confirm a compatible product.",
+          "No verified priced product found. Please edit the item or refresh prices.",
           new Metadata(0, "CatalogMatchingRules", false, List.of(), true, "REVIEW_REQUIRED", null));
     var c = allowed.getFirst();
     boolean explicit =
@@ -62,7 +62,13 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
   }
 
   public static boolean eligible(Candidate c, MatchingInput in) {
-    return !c.rejected()
+    String request = ProductNormalizer.normalize(in.description() + " " + in.intent());
+    boolean zero = request.matches(".*\\b(zero|cukormentes|sugar free)\\b.*");
+    return (!zero
+            || c.dietaryTags().contains("sugar-free")
+            || ProductNormalizer.normalize(c.name())
+                .matches(".*\\b(zero|cukormentes|sugar free)\\b.*"))
+        && !c.rejected()
         && (in.brandHint() == null || in.brandHint().isBlank() || brandMatches(c, in.brandHint()))
         && in.dietaryConstraints().stream()
             .allMatch(t -> Arrays.asList(c.dietaryTags().split(",")).contains(t));

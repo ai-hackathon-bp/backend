@@ -111,10 +111,39 @@ public class OpenRouterClient implements ModelClient {
               .timeout(duration)
               .header("Authorization", "Bearer " + key)
               .header("Content-Type", "application/json")
-              .header("X-OpenRouter-Title", "BasketTwin")
+              .header("X-OpenRouter-Title", "Shopping Twin")
               .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
               .build();
-      var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+      HttpResponse<java.io.InputStream> response = null;
+      for (int attempt = 0; attempt < 3; attempt++) {
+        long remaining = end - System.nanoTime();
+        if (remaining <= 0) throw unavailable();
+        try {
+          response =
+              http.send(
+                  HttpRequest.newBuilder(request, (name, value) -> true)
+                      .timeout(Duration.ofNanos(remaining))
+                      .build(),
+                  HttpResponse.BodyHandlers.ofInputStream());
+        } catch (java.io.IOException ex) {
+          if (attempt == 2) throw ex;
+          Thread.sleep(250L << attempt);
+          continue;
+        }
+        int code = response.statusCode();
+        if (code != 429 && code != 408 && code < 500) break;
+        if (attempt == 2) break;
+        long delay =
+            Math.max(
+                500L << attempt,
+                com.baskettwin.ingestion.SourceHttp.retryAfter(
+                    response.headers().firstValue("Retry-After").orElse(null),
+                    java.time.Instant.now()));
+        if (delay + 1000 > (end - System.nanoTime()) / 1000000) break;
+        response.body().close();
+        Thread.sleep(delay);
+      }
+      if (response == null) throw unavailable();
       try (var stream = response.body()) {
         var deadline =
             deadlines.schedule(

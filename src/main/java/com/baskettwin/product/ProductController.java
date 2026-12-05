@@ -21,6 +21,21 @@ public class ProductController {
     return catalog.search(q, page);
   }
 
+  @GetMapping("/{id}/alternatives")
+  public List<Map<String, Object>> alternatives(@PathVariable long id) {
+    var p = catalog.product(id);
+    return catalog
+        .candidates(
+            com.baskettwin.security.CurrentUser.id(),
+            Db.str(p, "categoryId"),
+            Db.str(p, "categoryId"))
+        .stream()
+        .filter(c -> c.productId() != id)
+        .limit(10)
+        .map(c -> catalog.product(c.productId()))
+        .toList();
+  }
+
   @GetMapping("/{id}")
   public Map<String, Object> get(@PathVariable long id) {
     return catalog.product(id);

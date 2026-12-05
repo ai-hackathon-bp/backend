@@ -14,6 +14,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ShoppingService {
   private final Db db;
+  @org.springframework.beans.factory.annotation.Autowired private MatchingCoordinator coordinator;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private ProductEligibilityService eligibility;
+
   private final ShoppingListExtractionProvider extraction;
   private final ProductMatchingProvider matching;
   private final CatalogService catalog;
@@ -62,10 +67,23 @@ public class ShoppingService {
                 + " id FROM shopping_list_items WHERE list_id=?) ORDER BY c.score DESC,p.id",
             id);
     for (var i : items) {
-      if (i.get("productId") != null) i.put("product", catalog.product(Db.id(i, "productId")));
+      if (i.get("productId") != null) {
+        var product = catalog.product(Db.id(i, "productId"));
+        if (Boolean.TRUE.equals(product.get("purchasable"))) i.put("product", product);
+        else {
+          i.put("productId", null);
+          i.put("matchType", "UNRESOLVED");
+          i.put(
+              "explanation", "No verified priced product found. Edit the item or refresh prices.");
+        }
+      }
       i.put(
           "alternatives",
-          candidates.stream().filter(c -> Db.id(c, "itemId") == Db.id(i, "id")).toList());
+          candidates.stream()
+              .filter(
+                  c -> Db.id(c, "itemId") == Db.id(i, "id") && eligibility.eligible(Db.id(c, "id")))
+              .map(eligibility::decorate)
+              .toList());
     }
     list.put("items", items);
     list.put(
@@ -224,7 +242,9 @@ public class ShoppingService {
               constraints);
       var personal = catalog.personalContext(user, Db.str(i, "categoryId"));
       var match =
-          matching.match(
+          coordinator.match(
+              user,
+              twinVersion,
               new MatchingInput(
                   Db.str(i, "intent"),
                   Db.str(i, "brandHint"),
@@ -289,6 +309,8 @@ public class ShoppingService {
                   == 1);
           for (var entry : pending) {
             var match = entry.match();
+            if (match.preferred() != null)
+              Db.conflict(eligibility.eligible(match.preferred().productId()));
             db.update(
                 "UPDATE shopping_list_items SET"
                     + " product_id=?,explanation=?,match_type=?,confidence=?,matching_provider=?,matching_context=?"
@@ -306,11 +328,12 @@ public class ShoppingService {
             if (match.preferred() != null) options.addFirst(match.preferred());
             int rank = options.size();
             for (var candidate : options)
-              db.update(
-                  "INSERT INTO shopping_item_candidates(item_id,product_id,score) VALUES(?,?,?)",
-                  entry.itemId(),
-                  candidate.productId(),
-                  rank--);
+              if (eligibility.eligible(candidate.productId()))
+                db.update(
+                    "INSERT INTO shopping_item_candidates(item_id,product_id,score) VALUES(?,?,?)",
+                    entry.itemId(),
+                    candidate.productId(),
+                    rank--);
           }
           return get(user, id);
         });

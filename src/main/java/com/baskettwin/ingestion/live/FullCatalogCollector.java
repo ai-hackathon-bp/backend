@@ -12,6 +12,8 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class FullCatalogCollector {
+  @org.springframework.beans.factory.annotation.Autowired private Db db;
+  @org.springframework.beans.factory.annotation.Autowired private LiveSettings settings;
   private final RetailHttp http;
   private final RetailParser parser;
   private final LiveCatalog catalog;
@@ -25,50 +27,71 @@ public class FullCatalogCollector {
     catalog = c;
     crawl = q;
     json = j;
+    db = q.database();
+    settings = new LiveSettings();
   }
 
   private static final String GVH = "https://arfigyelo.gvh.hu";
 
   public int sync(String source) {
-    long run = crawl.begin(source);
-    try {
-      switch (source) {
-        case "gvh" -> seedGvh(run);
-        case "groby" -> crawl.add(run, "https://api.groby.hu/graphql?page=1", "GROBY");
-        case "lidl" -> crawl.add(run, "https://www.lidl.hu/static/sitemap.xml", "SITEMAP");
-        case "penny" -> crawl.add(run, "https://www.penny.hu/sitemap.xml", "SITEMAP");
-        case "auchan" -> {
-          crawl.add(run, "https://auchan.hu/sitemap.xml", "SITEMAP");
-          crawl.add(run, "https://auchan.hu/api/v2/products?itemsPerPage=100&page=1", "AUCHAN");
+    try (var budget = new CrawlBudget(db, source, settings, () -> crawl.begin(source))) {
+      long run = budget.crawlId();
+      try {
+        switch (source) {
+          case "gvh" -> seedGvh(run);
+          case "groby" -> crawl.add(run, "https://api.groby.hu/graphql?page=1", "GROBY");
+          case "lidl" -> crawl.add(run, "https://www.lidl.hu/static/sitemap.xml", "SITEMAP");
+          case "penny" -> crawl.add(run, "https://www.penny.hu/sitemap.xml", "SITEMAP");
+          case "auchan" -> {
+            crawl.add(run, "https://auchan.hu/sitemap.xml", "SITEMAP");
+            crawl.add(run, "https://auchan.hu/api/v2/products?itemsPerPage=100&page=1", "AUCHAN");
+          }
+          case "coop-online" -> {
+            crawl.add(run, "https://www.cooponline.hu/sitemap.xml", "SITEMAP");
+            crawl.add(run, "https://www.cooponline.hu/", "DISCOVERY");
+          }
+          case "spar" -> crawl.add(run, "https://www.spar.hu/", "DISCOVERY");
+          default -> throw new IllegalArgumentException("Unknown full catalog source");
         }
-        case "coop-online" -> {
-          crawl.add(run, "https://www.cooponline.hu/sitemap.xml", "SITEMAP");
-          crawl.add(run, "https://www.cooponline.hu/", "DISCOVERY");
+        Map<String, Object> page;
+        while ((page = crawl.next(run)) != null) {
+          if (Thread.currentThread().isInterrupted())
+            throw new IllegalStateException(
+                "Catalog paused by shutdown; durable frontier will resume");
+          try {
+            process(source, run, page);
+          } catch (CrawlBudget.Stop ex) {
+            if (Set.of(
+                    "MAX_RUNTIME_REACHED",
+                    "MAX_REQUESTS_REACHED",
+                    "MAX_PAGES_REACHED",
+                    "CANCELLED",
+                    "NO_NEW_PRODUCTS",
+                    "RATE_LIMITED")
+                .contains(ex.reason)) crawl.paused(page);
+            else crawl.failed(run, page, ex);
+            throw ex;
+          } catch (RetailHttp.MissingResource ex) {
+            if (Db.str(page, "kind").equals("PRODUCT")) crawl.unavailable(page, ex.getMessage());
+            else crawl.failed(run, page, ex);
+          } catch (RetailHttp.TransientFailure ex) {
+            crawl.failed(run, page, ex);
+            break;
+          } catch (Exception ex) {
+            crawl.failed(run, page, ex);
+          }
         }
-        case "spar" -> crawl.add(run, "https://www.spar.hu/", "DISCOVERY");
-        default -> throw new IllegalArgumentException("Unknown full catalog source");
+        int count = crawl.finish(run);
+        budget.stopped("COMPLETED");
+        return count;
+      } catch (RuntimeException ex) {
+        budget.stopped(
+            ex instanceof CrawlBudget.Stop stop
+                ? stop.reason
+                : Thread.currentThread().isInterrupted() ? "CANCELLED" : "SOURCE_ERROR");
+        crawl.interrupted(run, ex);
+        throw ex;
       }
-      Map<String, Object> page;
-      while ((page = crawl.next(run)) != null) {
-        if (Thread.currentThread().isInterrupted())
-          throw new IllegalStateException(
-              "Catalog paused by shutdown; durable frontier will resume");
-        try {
-          process(source, run, page);
-        } catch (RetailHttp.MissingResource ex) {
-          if (Db.str(page, "kind").equals("PRODUCT")) crawl.unavailable(page, ex.getMessage());
-          else crawl.failed(run, page, ex);
-        } catch (RetailHttp.TransientFailure ex) {
-          crawl.failed(run, page, ex);
-          break;
-        } catch (Exception ex) {
-          crawl.failed(run, page, ex);
-        }
-      }
-      return crawl.finish(run);
-    } catch (RuntimeException ex) {
-      crawl.interrupted(run, ex);
-      throw ex;
     }
   }
 

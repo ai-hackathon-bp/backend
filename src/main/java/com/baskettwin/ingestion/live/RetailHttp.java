@@ -89,9 +89,11 @@ public class RetailHttp {
   }
 
   private long remainingMillis() {
-    return interactiveDeadline.get() == null
-        ? 30000
-        : Math.max(1, (interactiveDeadline.get() - System.nanoTime()) / 1000000);
+    return Math.min(
+        CrawlBudget.remainingMillis(),
+        interactiveDeadline.get() == null
+            ? 30000
+            : Math.max(1, (interactiveDeadline.get() - System.nanoTime()) / 1000000));
   }
 
   public String text(String url) {
@@ -113,7 +115,8 @@ public class RetailHttp {
             Objects.toString(checked.getHost(), ""),
             key -> new java.util.concurrent.locks.ReentrantLock(true));
     try {
-      if (interactiveDeadline.get() == null) lock.lockInterruptibly();
+      if (interactiveDeadline.get() == null && CrawlBudget.current() == null)
+        lock.lockInterruptibly();
       else if (!lock.tryLock(remainingMillis(), java.util.concurrent.TimeUnit.MILLISECONDS))
         throw new TransientFailure("Quote refresh deadline reached");
       try {
@@ -148,7 +151,7 @@ public class RetailHttp {
     if (!allowed(
         rules.text(),
         uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery())))
-      throw new IllegalStateException("Source robots policy excludes this path");
+      throw new CrawlBudget.Stop("SOURCE_BLOCKED");
     return fetch(uri, false, body);
   }
 
@@ -157,10 +160,13 @@ public class RetailHttp {
   }
 
   private String fetch(URI uri, boolean robotsFile, String payload) {
+    CrawlBudget.check();
     long wait = next.getOrDefault(uri.getHost(), 0L) - System.currentTimeMillis();
 
     if (interactiveDeadline.get() != null && wait + 500 >= remainingMillis())
       throw new TransientFailure("Quote refresh deferred during source cooldown");
+    if (CrawlBudget.current() != null && wait >= CrawlBudget.remainingMillis())
+      throw new CrawlBudget.Stop("MAX_RUNTIME_REACHED");
     if (wait > 0)
       try {
         Thread.sleep(wait);
@@ -191,6 +197,7 @@ public class RetailHttp {
                       : HttpRequest.BodyPublishers.ofString(payload))
               .header("Content-Type", "application/json")
               .build();
+      CrawlBudget.request();
       var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
       try (var body = response.body()) {
         var expired = new java.util.concurrent.atomic.AtomicBoolean();
@@ -229,6 +236,9 @@ public class RetailHttp {
                           SourceHttp.retryAfter(
                               response.headers().firstValue("Retry-After").orElse(null),
                               Instant.now())));
+            if (CrawlBudget.current() != null && status == 429)
+              throw new CrawlBudget.Stop("RATE_LIMITED");
+            if (status == 403) throw new CrawlBudget.Stop("SOURCE_BLOCKED");
             if (status == 404 || status == 410) throw new MissingResource(status);
             if (status == 429 || status == 408 || status >= 500)
               throw new TransientFailure(

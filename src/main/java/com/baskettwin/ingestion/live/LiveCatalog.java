@@ -259,7 +259,7 @@ public class LiveCatalog {
     else
       db.update(
           "UPDATE products SET"
-              + " catalog_active=true,category_id=?,brand_id=?,name=?,package_amount=?,package_unit=?,multipack=?,package_known=?,variable_weight=?,dietary_tags=?"
+              + " category_id=?,brand_id=?,name=?,package_amount=?,package_unit=?,multipack=?,package_known=?,variable_weight=?,dietary_tags=?"
               + " WHERE id=? AND synthetic=false",
           category,
           brand,
@@ -286,13 +286,18 @@ public class LiveCatalog {
     return id;
   }
 
+  @org.springframework.transaction.annotation.Transactional
   public void linkListing(String source, Listing row, long product) {
-    listing(source, row);
+    if (!listing(source, row)) return;
     db.update(
         "UPDATE retail_listings SET product_id=? WHERE source_id=? AND external_id=?",
         product,
         source,
         cut(row.externalId(), 120));
+    db.update(
+        "UPDATE products p SET price_eligible=EXISTS(SELECT 1 FROM eligible_product_offers e WHERE"
+            + " e.product_id=p.id) WHERE p.id=?",
+        product);
   }
 
   private long brand(String name) {
@@ -319,12 +324,12 @@ public class LiveCatalog {
         || row.amount().signum() <= 0
         || row.amount().compareTo(BigDecimal.valueOf(10000000)) >= 0
         || !row.url().startsWith("https://")
-        || row.until().isBefore(row.from())) return false;
+        || !row.until().isAfter(row.from())) return false;
     db.update(
         "INSERT INTO"
             + " retail_listings(source_id,external_id,name,amount,price_type,price_scope,package_label,source_url,valid_from,valid_until,conditions)"
             + " VALUES(?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE"
-            + " name=VALUES(name),amount=VALUES(amount),price_type=VALUES(price_type),package_label=VALUES(package_label),source_url=VALUES(source_url),valid_from=VALUES(valid_from),valid_until=VALUES(valid_until),conditions=VALUES(conditions),fetched_at=CURRENT_TIMESTAMP(6)",
+            + " name=VALUES(name),amount=VALUES(amount),price_type=VALUES(price_type),price_scope=VALUES(price_scope),package_label=VALUES(package_label),source_url=VALUES(source_url),valid_from=VALUES(valid_from),valid_until=VALUES(valid_until),conditions=VALUES(conditions),fetched_at=CURRENT_TIMESTAMP(6)",
         source,
         cut(row.externalId(), 120),
         cut(row.name(), 300),

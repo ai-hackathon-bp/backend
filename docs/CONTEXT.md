@@ -1,3 +1,5 @@
+Latest 2026-12-05 (Windows): Shopping Twin implementation on codex/shopping-twin-02. Read [the current handoff](handoffs/2026-12-05-shopping-twin-02.md) and [task](tasks/2026-12-05-shopping-twin-02.md). V15 is applied/immutable; real cloud/live deployment at localhost:5173 and backend:8081. Final actual E2E/publication remains in progress. Older Linux catalog counts below are not this machine.
+
 # backend context
 
 2026-12-05: BasketTwin implementation integrated with the previously published bootstrap history. See [the publishing task](tasks/2026-12-05-baskettwin-publish.md) and [full setup/documentation](https://github.com/ai-hackathon-bp/database). The database repository hosts cross-repository Compose configuration; the backend owns the authoritative Flyway migrations.

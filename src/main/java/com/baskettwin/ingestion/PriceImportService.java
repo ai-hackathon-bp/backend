@@ -138,6 +138,12 @@ public class PriceImportService {
         errors.add(new RowError(index, msg));
       }
     }
+    if (!errors.isEmpty())
+      db.update(
+          "INSERT INTO catalog_validation_events(source_id,rejected_count,reason) VALUES(?,?,?)",
+          source,
+          errors.size(),
+          "Price import validation rejected rows");
     return new ImportResult(imported, duplicates, errors);
   }
 
@@ -203,7 +209,7 @@ public class PriceImportService {
     BigDecimal amount = new BigDecimal(value(r, "amount")),
         deposit = new BigDecimal(r.getOrDefault("deposit", "0"));
     Db.require(
-        amount.signum() >= 0
+        amount.signum() > 0
             && deposit.signum() >= 0
             && amount.compareTo(new BigDecimal("1000000000")) < 0,
         "Invalid monetary amount");
@@ -299,6 +305,10 @@ public class PriceImportService {
         id,
         product,
         store);
+    db.update(
+        "UPDATE products p SET price_eligible=EXISTS(SELECT 1 FROM eligible_product_offers e WHERE"
+            + " e.product_id=p.id) WHERE p.id=?",
+        product);
     return true;
   }
 }

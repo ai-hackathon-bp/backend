@@ -1,7 +1,12 @@
 spring:
   application:
-    name: BasketTwin
+    name: Shopping Twin
   datasource:
+    hikari:
+      data-source-properties:
+        connectionTimeZone: UTC
+        forceConnectionTimeZoneToSession: true
+        preserveInstants: true
     url: jdbc:mariadb://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:baskettwin}?timezone=UTC
     username: ${DB_USER:baskettwin}
     password: ${DB_PASSWORD:local-demo-password}
@@ -39,6 +44,8 @@ management:
     health:
       show-details: never
 app:
+  ai:
+    candidate-limit: ${AI_CANDIDATE_LIMIT:24}
   ai-provider: ${AI_PROVIDER:mock}
   openrouter:
     api-key: ${OPENROUTER_API_KEY:}
@@ -53,6 +60,11 @@ app:
     catalog: ${LIVE_CATALOG:false}
     dev-tools: ${DEV_TOOLS_ENABLED:false}
     sources: ${LIVE_SOURCE_IDS:gvh,lidl,penny,auchan,coop-online,groby,spar}
+    crawl-max-pages: ${LIVE_CRAWL_MAX_PAGES:150}
+    max-requests: ${LIVE_MAX_REQUESTS:200}
+    max-runtime-seconds: ${LIVE_MAX_RUNTIME_SECONDS:600}
+    max-depth: ${LIVE_MAX_DEPTH:3}
+    max-no-progress: ${LIVE_MAX_NO_PROGRESS:3}
     max-products: ${LIVE_MAX_PRODUCTS:400}
     max-stores: ${LIVE_MAX_STORES:60}
     max-pages: ${LIVE_MAX_PAGES:12}

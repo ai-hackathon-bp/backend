@@ -62,12 +62,22 @@ public class ReceiptController {
     return receipts.reconcile(CurrentUser.id(), id);
   }
 
-  public record Confirmation(boolean confirmed) {}
+  public record Confirmation(
+      boolean confirmed,
+      @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero
+          Long version) {}
+
+  public record Revision(@jakarta.validation.constraints.PositiveOrZero long version) {}
+
+  @PostMapping("/{id}/reopen")
+  public Map<String, Object> reopen(@PathVariable long id, @Valid @RequestBody Revision revision) {
+    return receipts.reopen(CurrentUser.id(), id, revision.version());
+  }
 
   @PostMapping("/{id}/confirm")
-  public Map<String, Object> confirm(@PathVariable long id, @RequestBody Confirmation c) {
+  public Map<String, Object> confirm(@PathVariable long id, @Valid @RequestBody Confirmation c) {
     Db.require(c.confirmed(), "Review and confirm this receipt first");
-    return receipts.confirm(CurrentUser.id(), id);
+    return receipts.confirm(CurrentUser.id(), id, c.version());
   }
 
   @DeleteMapping("/{id}")

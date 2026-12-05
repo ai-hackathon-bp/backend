@@ -1,0 +1,33 @@
+package com.baskettwin.product;
+
+import com.baskettwin.common.Db;
+import java.util.*;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/admin")
+@PreAuthorize("hasRole('ADMIN')")
+public class DataQualityController {
+  private final ProductEligibilityService eligibility;
+  private final Db db;
+
+  public DataQualityController(ProductEligibilityService eligibility, Db db) {
+    this.eligibility = eligibility;
+    this.db = db;
+  }
+
+  @GetMapping("/data-quality")
+  public Map<String, Object> quality() {
+    return Map.of(
+        "catalog",
+        eligibility.report(),
+        "crawlExecutions",
+        db.rows("SELECT * FROM catalog_crawl_executions ORDER BY id DESC LIMIT 50"));
+  }
+
+  @PostMapping("/catalog/validate")
+  public Map<String, Object> validate() {
+    return eligibility.validateCatalog();
+  }
+}

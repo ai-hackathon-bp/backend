@@ -57,7 +57,9 @@ public final class BasketCalculator {
   }
 
   public static boolean eligible(Offer o, Instant now) {
-    return !o.membership()
+    return o.price() != null
+        && o.price().signum() > 0
+        && !o.membership()
         && (o.conditions() == null || o.conditions().isBlank())
         && "PHYSICAL_STORE".equals(o.scope())
         && !now.isBefore(o.validFrom())

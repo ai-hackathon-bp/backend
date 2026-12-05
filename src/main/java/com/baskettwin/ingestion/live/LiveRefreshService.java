@@ -154,7 +154,22 @@ public class LiveRefreshService {
     state.put("busy", busy.get());
     state.put("catalogCrawls", crawls.progress());
     state.put(
-        "collectionMode", "complete public catalogs; durable pagination and sitemap traversal");
+        "executions", db.rows("SELECT * FROM catalog_crawl_executions ORDER BY id DESC LIMIT 30"));
+    state.put(
+        "executionLimits",
+        Map.of(
+            "pages",
+            config.crawlMaxPages,
+            "requests",
+            config.maxRequests,
+            "seconds",
+            config.maxRuntimeSeconds,
+            "depth",
+            config.maxDepth,
+            "noProgress",
+            config.maxNoProgress));
+    state.put(
+        "collectionMode", "bounded catalog executions; durable pagination and sitemap traversal");
     state.put("enabled", config.enabled);
     state.put("catalogMode", config.catalog ? "live" : "demo");
     state.put(

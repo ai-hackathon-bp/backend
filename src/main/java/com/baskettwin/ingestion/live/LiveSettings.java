@@ -41,13 +41,38 @@ public class LiveSettings {
   @Value("${app.live.on-startup:false}")
   public boolean onStartup;
 
+  @Value("${app.live.crawl-max-pages:150}")
+  public int crawlMaxPages = 150;
+
+  @Value("${app.live.max-requests:200}")
+  public int maxRequests = 200;
+
+  @Value("${app.live.max-runtime-seconds:600}")
+  public int maxRuntimeSeconds = 600;
+
+  @Value("${app.live.max-depth:3}")
+  public int maxDepth = 3;
+
+  @Value("${app.live.max-no-progress:3}")
+  public int maxNoProgress = 3;
+
   public boolean sourceEnabled(String id) {
     return enabled
         && java.util.Arrays.stream(sources.split(",")).map(String::trim).anyMatch(id::equals);
   }
 
   public void validate() {
-    if (maxProducts < 1
+    if (crawlMaxPages < 1
+        || crawlMaxPages > 1000
+        || maxRequests < 1
+        || maxRequests > 2000
+        || maxRuntimeSeconds < 1
+        || maxRuntimeSeconds > 3600
+        || maxDepth < 1
+        || maxDepth > 10
+        || maxNoProgress < 1
+        || maxNoProgress > 20
+        || maxProducts < 1
         || maxProducts > 10000
         || maxStores < 1
         || maxStores > 300

@@ -453,7 +453,7 @@ class ApplicationIntegrationTest {
                 .with(user("999999"))
                 .with(csrf())
                 .contentType("application/json")
-                .content("{\"confirmed\":true}"))
+                .content("{\"confirmed\":true,\"version\":0}"))
         .andExpect(status().isNotFound());
     mvc.perform(get("/api/v1/uploads/1")).andExpect(status().isUnauthorized());
   }
@@ -472,6 +472,7 @@ class ApplicationIntegrationTest {
     long first = liveCatalog.product(product), second = liveCatalog.product(product);
     assertEquals(first, second);
     assertFalse(Db.bool(catalog.product(first), "synthetic"));
+    priced(first);
     var match =
         new com.baskettwin.ai.rules.CatalogMatchingRules()
             .match(
@@ -640,6 +641,23 @@ class ApplicationIntegrationTest {
         key + "promotion");
   }
 
+  private void priced(long product) {
+    liveCatalog.linkListing(
+        "groby",
+        new com.baskettwin.ingestion.live.LiveCatalog.Listing(
+            "test-price-" + product,
+            "Test priced product",
+            new BigDecimal("499"),
+            "REGULAR",
+            "ONLINE_STORE",
+            "1 L",
+            "https://www.groby.hu/test",
+            Instant.now().minusSeconds(10),
+            Instant.now().plusSeconds(3600),
+            "Synthetic HTTP fixture; online scope"),
+        product);
+  }
+
   @Autowired com.baskettwin.ingestion.live.CatalogCrawl crawls;
 
   @Test
@@ -720,6 +738,9 @@ class ApplicationIntegrationTest {
             null);
     assertFalse(Db.bool(catalog.product(id), "packageKnown"));
     assertTrue(
+        catalog.search("Special bread without", 0).stream().noneMatch(p -> Db.id(p, "id") == id));
+    priced(id);
+    assertTrue(
         catalog.search("Special bread without", 0).stream().anyMatch(p -> Db.id(p, "id") == id));
   }
 
@@ -741,6 +762,7 @@ class ApplicationIntegrationTest {
             + " VALUES(?,'milk',?,'EXPLICIT',1000,1,0)",
         uid,
         desired);
+    priced(desired);
     var found = catalog.candidates(uid, "milk", "milk", "tej", null, BigDecimal.ONE, "PIECE");
     assertEquals(desired, found.getFirst().productId());
     assertTrue(found.getFirst().explicitPreference());
@@ -781,6 +803,7 @@ class ApplicationIntegrationTest {
             "1 L",
             "https://www.groby.hu/test",
             null);
+    priced(compatible);
     var result =
         catalog.candidates(
             uid,
@@ -1126,6 +1149,300 @@ class ApplicationIntegrationTest {
       db.update(
           "UPDATE external_product_mappings SET external_id=SUBSTRING(external_id,7) WHERE"
               + " source_id='auchan' AND external_id LIKE 'saved:sku:%'");
+    }
+  }
+
+  @Autowired com.baskettwin.product.ProductEligibilityService eligibility;
+  @Autowired org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+
+  @Test
+  void shoppingTwinPriceActivationExpiryAndHistoricalFavorites() {
+    long product =
+        liveCatalog.retailerProduct(
+            "groby",
+            "quality-" + UUID.randomUUID(),
+            "Quality test milk 1 L",
+            "1 L",
+            "https://www.groby.hu/test",
+            null);
+    assertFalse(eligibility.eligible(product));
+    db.update(
+        "INSERT INTO"
+            + " twin_preferences(user_id,category_id,product_id,source,score,confidence,observation_count)"
+            + " VALUES(?,'milk',?,'EXPLICIT',1000,1,0)",
+        uid,
+        product);
+    priced(product);
+    assertTrue(eligibility.eligible(product));
+    assertEquals(false, eligibility.offer(product).get("comparisonEligible"));
+    db.update(
+        "UPDATE retail_listings SET valid_until=CURRENT_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE"
+            + " product_id=?",
+        product);
+    assertFalse(eligibility.eligible(product));
+    assertFalse(Db.bool(catalog.product(product), "purchasable"));
+    assertTrue(((List<?>) twin.profile(uid).get("historicalProducts")).size() > 0);
+    eligibility.validateCatalog();
+    assertFalse(Db.bool(catalog.product(product), "priceEligible"));
+    assertFalse(
+        catalog.search("Quality test milk", 0).stream().anyMatch(p -> Db.id(p, "id") == product));
+  }
+
+  @Test
+  void shoppingTwinRejectsZeroNegativeMissingAndForeignCurrency() {
+    for (String invalid : List.of("0", "-1", "missing", "currency")) {
+      var input = row("invalid-" + UUID.randomUUID(), 1);
+      if (invalid.equals("missing")) input.remove("amount");
+      else if (invalid.equals("currency")) input.put("currency", "XXX");
+      else input.put("amount", invalid);
+      var result = imports.importRows("csv", List.of(input));
+      assertEquals(0, result.imported());
+      assertEquals(1, result.errors().size());
+    }
+  }
+
+  @Test
+  void shoppingTwinHistoryLearningIsDurableIdempotentAndResetSafe() throws Exception {
+    var receipt = receipts.scan(uid, null, null, "pepsi-1");
+    long id = Db.id(receipt, "id");
+    receipts.confirm(uid, id);
+    long version = Db.id(db.one("SELECT * FROM digital_twins WHERE user_id=?", uid), "version");
+    assertEquals(
+        "PENDING", db.one("SELECT * FROM twin_learning_jobs WHERE user_id=?", uid).get("status"));
+    receipts.confirm(uid, id);
+    assertEquals(
+        version, Db.id(db.one("SELECT * FROM digital_twins WHERE user_id=?", uid), "version"));
+    var model =
+        new com.baskettwin.ai.ollama.ModelClient() {
+          public String provider() {
+            return "test-semantic";
+          }
+
+          public com.fasterxml.jackson.databind.JsonNode chat(
+              String instructions,
+              Object data,
+              byte[] image,
+              com.fasterxml.jackson.databind.JsonNode schema) {
+            assertFalse(
+                org.springframework.transaction.support.TransactionSynchronizationManager
+                    .isActualTransactionActive());
+            return json.valueToTree(
+                Map.of(
+                    "patterns",
+                    List.of(
+                        Map.of(
+                            "productId",
+                            "2",
+                            "intent",
+                            "my cola",
+                            "kind",
+                            "INTENT_ASSOCIATION",
+                            "receiptIds",
+                            List.of(Long.toString(id))))));
+          }
+        };
+    var learning =
+        new com.baskettwin.ai.ollama.SemanticTwinLearning(db, model, json, transactionTemplate);
+    learning.learn(uid, version);
+    assertNotNull(twin.profile(uid).get("semantic"));
+    var before =
+        catalog.candidates(uid, "cola", "my cola").stream()
+            .filter(c -> c.productId() == 2)
+            .findFirst()
+            .orElseThrow();
+    assertTrue(before.historyScore() > 5);
+    twin.reset(uid);
+    learning.learn(uid, version);
+    assertNull(twin.profile(uid).get("semantic"));
+    assertTrue(db.rows("SELECT * FROM twin_learning_jobs WHERE user_id=?", uid).isEmpty());
+    receipts.delete(uid, id);
+    assertTrue(twin.preferences(uid).isEmpty());
+  }
+
+  @Test
+  void shoppingTwinStopsPageAndRequestBudgetsWithoutLosingFrontier() {
+    var config = new com.baskettwin.ingestion.live.LiveSettings();
+    config.crawlMaxPages = 1;
+    config.maxRequests = 1;
+    long run = db.insert("INSERT INTO catalog_crawls(source_id) VALUES('csv')");
+    crawls.add(run, "https://www.groby.hu/one", "PRODUCT");
+    crawls.add(run, "https://www.groby.hu/two", "PRODUCT");
+    try (var budget = new com.baskettwin.ingestion.live.CrawlBudget(db, run, "csv", config)) {
+      var first = crawls.next(run);
+      com.baskettwin.ingestion.live.CrawlBudget.request();
+      assertEquals(
+          "MAX_REQUESTS_REACHED",
+          assertThrows(
+                  com.baskettwin.ingestion.live.CrawlBudget.Stop.class,
+                  com.baskettwin.ingestion.live.CrawlBudget::request)
+              .reason);
+      crawls.commit(run, first, "one", 1, 1, () -> crawls.product(run, "first", 1));
+      var stop =
+          assertThrows(
+              com.baskettwin.ingestion.live.CrawlBudget.Stop.class, () -> crawls.next(run));
+      assertEquals("MAX_PAGES_REACHED", stop.reason);
+      budget.stopped(stop.reason);
+    }
+    assertEquals(
+        1L,
+        Db.id(
+            db.one(
+                "SELECT COUNT(*) n FROM catalog_crawl_pages WHERE crawl_id=? AND state='PENDING'",
+                run),
+            "n"));
+    assertEquals(
+        "MAX_PAGES_REACHED",
+        db.one("SELECT * FROM catalog_crawl_executions WHERE crawl_id=?", run).get("stopReason"));
+  }
+
+  @Test
+  void shoppingTwinNoProgressAndDuplicateContentStop() {
+    var config = new com.baskettwin.ingestion.live.LiveSettings();
+    config.maxNoProgress = 2;
+    long run = db.insert("INSERT INTO catalog_crawls(source_id) VALUES('json')");
+    try (var budget = new com.baskettwin.ingestion.live.CrawlBudget(db, run, "json", config)) {
+      budget.page(Map.of("kind", "GVH"));
+      com.baskettwin.ingestion.live.CrawlBudget.completedPage();
+      budget.page(Map.of("kind", "GVH"));
+      var stop =
+          assertThrows(
+              com.baskettwin.ingestion.live.CrawlBudget.Stop.class,
+              com.baskettwin.ingestion.live.CrawlBudget::completedPage);
+      assertEquals("NO_NEW_PRODUCTS", stop.reason);
+      budget.stopped(stop.reason);
+    }
+    long duplicate = db.insert("INSERT INTO catalog_crawls(source_id) VALUES('json')");
+    crawls.add(duplicate, "https://www.groby.hu/items?page=1", "GROBY");
+    crawls.add(duplicate, "https://www.groby.hu/items?page=2", "GROBY");
+    crawls.commit(duplicate, crawls.next(duplicate), "same content", 1, 2, () -> {});
+    assertEquals(
+        "REPEATED_CONTENT",
+        assertThrows(
+                com.baskettwin.ingestion.live.CrawlBudget.Stop.class,
+                () ->
+                    crawls.commit(
+                        duplicate, crawls.next(duplicate), "same content", 1, 2, () -> {}))
+            .reason);
+  }
+
+  @Test
+  void shoppingTwinAdminQualityAndProfileOwnership() throws Exception {
+    mvc.perform(get("/api/v1/admin/data-quality").with(user(Long.toString(uid))))
+        .andExpect(status().isForbidden());
+    mvc.perform(get("/api/v1/profile").with(user(Long.toString(uid))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.twin.userId").value(uid));
+    mvc.perform(get("/api/v1/admin/data-quality").with(user(Long.toString(uid)).roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.catalog.activePricedProducts").isNumber());
+  }
+
+  @Test
+  void shoppingTwinNewExecutionRecoversExhaustedFrontierWithoutRepeatingCompletedPages() {
+    long run = db.insert("INSERT INTO catalog_crawls(source_id,status) VALUES('csv','INCOMPLETE')");
+    crawls.add(run, "https://www.groby.hu/completed", "PRODUCT");
+    crawls.add(run, "https://www.groby.hu/recover", "PRODUCT");
+    db.update(
+        "UPDATE catalog_crawl_pages SET state='DONE' WHERE crawl_id=? AND url LIKE '%/completed'",
+        run);
+    db.update(
+        "UPDATE catalog_crawl_pages SET state='FAILED',attempts=3 WHERE crawl_id=? AND url LIKE"
+            + " '%/recover'",
+        run);
+    assertEquals(run, crawls.begin("csv"));
+    var page = crawls.next(run);
+    assertTrue(Db.str(page, "url").endsWith("/recover"));
+    assertEquals(0, Db.id(page, "attempts"));
+    assertNull(crawls.next(run));
+    assertEquals(
+        "DONE",
+        db.one(
+                "SELECT state FROM catalog_crawl_pages WHERE crawl_id=? AND url LIKE '%/completed'",
+                run)
+            .get("state"));
+  }
+
+  @Test
+  void shoppingTwinInterruptedLastLearningAttemptBecomesFailed() {
+    db.update(
+        "INSERT INTO twin_learning_jobs(user_id,target_version,status,attempts,updated_at)"
+            + " VALUES(?,1,'RUNNING',3,CURRENT_TIMESTAMP(6)-INTERVAL 6 MINUTE) ON DUPLICATE KEY"
+            + " UPDATE status='RUNNING',attempts=3,updated_at=CURRENT_TIMESTAMP(6)-INTERVAL 6"
+            + " MINUTE",
+        uid);
+    var learning =
+        new com.baskettwin.ai.ollama.SemanticTwinLearning(
+            db,
+            org.mockito.Mockito.mock(com.baskettwin.ai.ollama.ModelClient.class),
+            json,
+            transactionTemplate);
+    learning.work();
+    assertEquals(
+        "FAILED",
+        db.one("SELECT status FROM twin_learning_jobs WHERE user_id=?", uid).get("status"));
+  }
+
+  @Test
+  void shoppingTwinReceiptCorrectionRemovesOldEvidenceAndReconfirmsOnce() {
+    var draft = receipts.scan(uid, null, null, "pepsi-1");
+    long id = Db.id(draft, "id");
+    var confirmed = receipts.confirm(uid, id);
+    assertFalse(twin.preferences(uid).isEmpty());
+    var reopened = receipts.reopen(uid, id, Db.id(confirmed, "version"));
+    assertEquals("REVIEW", reopened.get("status"));
+    assertFalse(twin.preferences(uid).stream().anyMatch(p -> Db.id(p, "productId") == 2));
+    assertThrows(
+        org.springframework.web.server.ResponseStatusException.class,
+        () -> receipts.confirm(uid, id, Db.id(draft, "version")));
+    assertEquals("REVIEW", receipts.get(uid, id).get("status"));
+    assertThrows(
+        org.springframework.web.server.ResponseStatusException.class,
+        () -> receipts.reopen(uid, id, Db.id(confirmed, "version")));
+    receipts.confirm(uid, id);
+    long version =
+        Db.id(db.one("SELECT version FROM digital_twins WHERE user_id=?", uid), "version");
+    receipts.confirm(uid, id);
+    assertEquals(
+        version,
+        Db.id(db.one("SELECT version FROM digital_twins WHERE user_id=?", uid), "version"));
+    assertEquals(
+        1,
+        Db.id(
+            twin.preferences(uid).stream()
+                .filter(p -> Db.id(p, "productId") == 2)
+                .findFirst()
+                .orElseThrow(),
+            "observationCount"));
+  }
+
+  @Test
+  void shoppingTwinExpiredExecutionRecoveryPreservesAnotherActiveLease() {
+    long run = db.insert("INSERT INTO catalog_crawls(source_id) VALUES('csv')");
+    long abandoned =
+        db.insert("INSERT INTO catalog_crawl_executions(crawl_id,source_id) VALUES(?,'csv')", run);
+    db.update(
+        "INSERT INTO catalog_crawl_leases(source_id,owner,expires_at)"
+            + " VALUES('csv','old',CURRENT_TIMESTAMP(6)-INTERVAL 1 SECOND) ON DUPLICATE KEY UPDATE"
+            + " expires_at=CURRENT_TIMESTAMP(6)-INTERVAL 1 SECOND");
+    long activeRun = db.insert("INSERT INTO catalog_crawls(source_id) VALUES('json')");
+    long active =
+        db.insert(
+            "INSERT INTO catalog_crawl_executions(crawl_id,source_id) VALUES(?,'json')", activeRun);
+    db.update(
+        "INSERT INTO catalog_crawl_leases(source_id,owner,expires_at)"
+            + " VALUES('json','active',CURRENT_TIMESTAMP(6)+INTERVAL 5 MINUTE) ON DUPLICATE KEY"
+            + " UPDATE expires_at=CURRENT_TIMESTAMP(6)+INTERVAL 5 MINUTE");
+    try {
+      crawls.recoverAbandonedExecutions();
+      assertEquals(
+          "CANCELLED",
+          db.one("SELECT stop_reason FROM catalog_crawl_executions WHERE id=?", abandoned)
+              .get("stopReason"));
+      assertNull(
+          db.one("SELECT finished_at FROM catalog_crawl_executions WHERE id=?", active)
+              .get("finishedAt"));
+    } finally {
+      db.update("DELETE FROM catalog_crawl_leases WHERE source_id IN ('csv','json')");
     }
   }
 }

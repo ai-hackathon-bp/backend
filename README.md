@@ -1,4 +1,4 @@
-# BasketTwin backend
+# Shopping Twin backend
 
 Java 21, Spring Boot, Maven, MariaDB and Flyway. Owns the shopping calculation, authenticated receipt feedback loop, private uploads and persistent Digital Twin. Five provider interfaces support OpenRouter DeepSeek cloud and optional local Ollama extraction/matching and deterministic evidence/pricing rules; explicit mock mode remains available for tests.
 
@@ -23,3 +23,7 @@ Full live refresh now follows all public API pages and product sitemaps with dur
 
 ## Default cloud provider
 Use the database cloud overlay with server-only `OPENROUTER_API_KEY`. DeepSeek V4.1 Flash handles images, text and owner-context matching through shared validated providers; the older Ollama-prefixed provider class names are internal compatibility names. See database/docs/CLOUD_AI.md. No schema migration is required.
+
+## Shopping Twin upgrade
+
+The current personal profile, priced matching, durable semantic learning and bounded ingestion contract is in [database/docs/SHOPPING_TWIN.md](https://github.com/ai-hackathon-bp/database/blob/main/docs/SHOPPING_TWIN.md). Read [the task](docs/tasks/2026-12-05-shopping-twin-02.md) and [handoff](docs/handoffs/2026-12-05-shopping-twin-02.md) before further agent work. The default live deployment uses server-side `deepseek/deepseek-v4.1-flash` through OpenRouter; the local Ollama runtime remains optional.

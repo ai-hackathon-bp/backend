@@ -68,7 +68,10 @@ public class ReceiptService {
       r.put("duplicate", true);
       return r;
     }
-    var x = extraction.extract(new ExtractionInput(fixture, null, hash, file == null ? null : storage.read(user, file.id())));
+    var x =
+        extraction.extract(
+            new ExtractionInput(
+                fixture, null, hash, file == null ? null : storage.read(user, file.id())));
     long id =
         db.insert(
             "INSERT INTO"
@@ -265,9 +268,19 @@ public class ReceiptService {
 
   @Transactional
   public Map<String, Object> confirm(long user, long id) {
+    return confirm(user, id, Db.id(get(user, id), "version"));
+  }
+
+  @Transactional
+  public Map<String, Object> confirm(long user, long id, long expectedVersion) {
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     var r = db.one("SELECT * FROM receipts WHERE id=? AND user_id=? FOR UPDATE", id, user);
-    if ("CONFIRMED".equals(r.get("status"))) return get(user, id);
+    long version = Db.id(r, "version");
+    if ("CONFIRMED".equals(r.get("status"))) {
+      Db.conflict(expectedVersion == version || expectedVersion == version - 1);
+      return get(user, id);
+    }
+    Db.conflict(expectedVersion == version);
     var lines =
         db.rows(
             "SELECT i.*,p.category_id,m.status,m.session_item_id,si.intent FROM receipt_items i"
@@ -326,6 +339,23 @@ public class ReceiptService {
           r.get("sessionId"),
           user);
     }
+    twin.rebuild(user);
+    return get(user, id);
+  }
+
+  @Transactional
+  public Map<String, Object> reopen(long user, long id, long version) {
+    db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
+    var receipt = db.one("SELECT * FROM receipts WHERE id=? AND user_id=? FOR UPDATE", id, user);
+    Db.conflict(Db.id(receipt, "version") == version);
+    Db.require("CONFIRMED".equals(receipt.get("status")), "Only confirmed receipts need reopening");
+    db.update("DELETE FROM purchase_events WHERE receipt_id=? AND user_id=?", id, user);
+    db.update(
+        "UPDATE receipt_item_matches m JOIN receipt_items i ON i.id=m.receipt_item_id SET"
+            + " m.confirmed=FALSE WHERE i.receipt_id=?",
+        id);
+    db.update(
+        "UPDATE receipts SET status='REVIEW',confirmed_at=NULL,version=version+1 WHERE id=?", id);
     twin.rebuild(user);
     return get(user, id);
   }

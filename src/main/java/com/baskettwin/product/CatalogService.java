@@ -9,6 +9,15 @@ import org.springframework.stereotype.Service;
 public class CatalogService {
   private final Db db;
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.digitaltwin.ProfileService profiles;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private ProductEligibilityService eligibility;
+
+  @org.springframework.beans.factory.annotation.Value("${app.ai.candidate-limit:24}")
+  private int candidateLimit = 24;
+
   @org.springframework.beans.factory.annotation.Value("${app.live.catalog:false}")
   private boolean live;
 
@@ -21,22 +30,29 @@ public class CatalogService {
           + " 1) barcode FROM products p JOIN brands b ON b.id=p.brand_id ";
 
   public Map<String, Object> product(long id) {
-    return db.one(PRODUCTS + " WHERE p.id=?", id);
+    return eligibility.decorate(db.one(PRODUCTS + " WHERE p.id=?", id));
   }
 
   public List<Map<String, Object>> search(String query, int page) {
     Db.require(query.length() <= 100 && page >= 0, "Invalid search");
-    return db.rows(
-        PRODUCTS
-            + " WHERE "
-            + (live ? "p.synthetic=false AND p.catalog_active=true AND " : "")
-            + " (p.name LIKE ? OR (?<>'other' AND p.category_id=?) OR p.id IN (SELECT product_id"
-            + " FROM product_aliases WHERE alias LIKE ?)) ORDER BY p.id LIMIT 50 OFFSET ?",
-        "%" + query + "%",
-        ProductNormalizer.category(query),
-        ProductNormalizer.category(query),
-        "%" + query + "%",
-        page * 50);
+    return db
+        .rows(
+            PRODUCTS
+                + " WHERE "
+                + ProductEligibilityService.FILTER
+                + " AND "
+                + (live ? "p.synthetic=false AND p.catalog_active=true AND " : "")
+                + " (p.name LIKE ? OR (?<>'other' AND p.category_id=?) OR p.id IN (SELECT"
+                + " product_id FROM product_aliases WHERE alias LIKE ?)) ORDER BY p.id LIMIT 50"
+                + " OFFSET ?",
+            "%" + query + "%",
+            ProductNormalizer.category(query),
+            ProductNormalizer.category(query),
+            "%" + query + "%",
+            page * 50)
+        .stream()
+        .map(eligibility::decorate)
+        .toList();
   }
 
   public List<Candidate> candidates(long user, String category, String intent) {
@@ -66,13 +82,16 @@ public class CatalogService {
       String brand,
       List<String> constraints) {
     var input = new MatchingInput(intent, brand, constraints, List.of(), selected);
-    var pool = pool(user, category, intent, selected);
+    var pool = pool(user, category, intent, selected, true);
     var anchors =
-        pool.stream()
+        personalContext(user, category).stream()
             .filter(c -> !c.rejected() && (c.explicitPreference() || c.observationCount() > 0))
             .toList();
     return pool.stream()
-        .filter(c -> com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input))
+        .filter(
+            c ->
+                (category.equals("other") || category.equals(c.category()))
+                    && com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input))
         .sorted(
             Comparator.<Candidate>comparingDouble(
                     c ->
@@ -80,12 +99,13 @@ public class CatalogService {
                             + contextSimilarity(c, anchors))
                 .reversed()
                 .thenComparingLong(Candidate::productId))
-        .limit(40)
+        .limit(Math.max(10, Math.min(30, candidateLimit)))
+        .map(c -> c.withOffer(eligibility.offer(c.productId())))
         .toList();
   }
 
   public List<Candidate> personalContext(long user, String category) {
-    return pool(user, category, "", null).stream()
+    return pool(user, category, "", null, false).stream()
         .filter(c -> !c.rejected() && (c.explicitPreference() || c.observationCount() > 0))
         .sorted(
             Comparator.<Candidate>comparingDouble(
@@ -95,23 +115,39 @@ public class CatalogService {
         .toList();
   }
 
-  private List<Candidate> pool(long user, String category, String intent, Long selected) {
+  private List<Candidate> pool(
+      long user, String category, String intent, Long selected, boolean priced) {
     var exact =
         db.rows(
             "SELECT product_id FROM product_identifiers i JOIN products p ON p.id=i.product_id"
                 + " WHERE value=?"
                 + (live ? " AND p.synthetic=false AND p.catalog_active=true" : ""),
             intent);
+    if (priced)
+      exact = exact.stream().filter(r -> eligibility.eligible(Db.id(r, "productId"))).toList();
+    var associations = profiles.associations(user);
+    String associationIds =
+        associations.stream()
+            .filter(
+                a ->
+                    ProductNormalizer.normalize(intent)
+                        .equals(ProductNormalizer.normalize(Db.str(a, "intent"))))
+            .map(a -> Long.toString(Db.id(a, "productId")))
+            .collect(java.util.stream.Collectors.joining(","));
+    if (associationIds.isBlank()) associationIds = "-1";
     var products =
         exact.isEmpty()
             ? db.rows(
                 PRODUCTS
                     + " WHERE "
+                    + (priced ? ProductEligibilityService.FILTER + " AND " : "")
                     + (live ? "p.synthetic=false AND p.catalog_active=true AND " : "")
                     + " (p.category_id=? OR p.id IN (SELECT product_id FROM product_aliases WHERE"
                     + " alias=?) OR p.id IN (SELECT product_id FROM user_intent_aliases WHERE"
                     + " user_id=? AND intent=? ) OR p.id=? OR p.id IN (SELECT product_id FROM"
-                    + " twin_preferences WHERE user_id=? AND category_id=?)) ORDER BY p.id",
+                    + " twin_preferences WHERE user_id=? AND category_id=?) OR p.id IN ("
+                    + associationIds
+                    + ")) ORDER BY p.id",
                 category,
                 intent,
                 user,
@@ -120,6 +156,8 @@ public class CatalogService {
                 user,
                 category)
             : List.of(product(Db.id(exact.getFirst(), "productId")));
+    var brands =
+        db.rows("SELECT brand_id,category_id FROM twin_brand_preferences WHERE user_id=?", user);
     var preferences = db.rows("SELECT * FROM twin_preferences WHERE user_id=?", user);
     var rejected =
         db
@@ -132,9 +170,10 @@ public class CatalogService {
             .toList();
     var evidence =
         db.rows(
-            "SELECT e.product_id,e.receipt_id FROM purchase_events e JOIN receipts r ON"
-                + " r.id=e.receipt_id JOIN digital_twins t ON t.user_id=e.user_id WHERE e.user_id=?"
-                + " AND (t.reset_at IS NULL OR r.confirmed_at>t.reset_at)",
+            "SELECT e.product_id,e.receipt_id FROM purchase_events e JOIN receipt_item_matches m ON"
+                + " m.receipt_item_id=e.receipt_item_id AND m.status<>'SUBSTITUTION' JOIN receipts"
+                + " r ON r.id=e.receipt_id JOIN digital_twins t ON t.user_id=e.user_id WHERE"
+                + " e.user_id=? AND (t.reset_at IS NULL OR r.confirmed_at>t.reset_at)",
             user);
     return products.stream()
         .map(
@@ -160,14 +199,39 @@ public class CatalogService {
                   Db.str(p, "packageUnit"),
                   ((Number) p.get("multipack")).intValue(),
                   Db.str(p, "dietaryTags"),
-                  score,
+                  score
+                      + associations.stream()
+                          .filter(
+                              a ->
+                                  Db.id(a, "productId") == id
+                                      && ProductNormalizer.normalize(intent)
+                                          .equals(ProductNormalizer.normalize(Db.str(a, "intent"))))
+                          .mapToDouble(
+                              a ->
+                                  "EXPLICIT".equals(a.get("source"))
+                                      ? 2000
+                                      : Math.min(
+                                          50, 5 + ((Number) a.get("observations")).intValue() * 3))
+                          .sum(),
                   count,
                   evidence.stream()
                       .filter(e -> Db.id(e, "productId") == id)
                       .map(e -> Db.id(e, "receiptId"))
                       .distinct()
                       .toList(),
-                  prefs.stream().anyMatch(t -> "EXPLICIT".equals(t.get("source"))),
+                  prefs.stream().anyMatch(t -> "EXPLICIT".equals(t.get("source")))
+                      || associations.stream()
+                          .anyMatch(
+                              a ->
+                                  Db.id(a, "productId") == id
+                                      && "EXPLICIT".equals(a.get("source"))
+                                      && ProductNormalizer.normalize(intent)
+                                          .equals(ProductNormalizer.normalize(Db.str(a, "intent"))))
+                      || brands.stream()
+                          .anyMatch(
+                              b ->
+                                  Db.id(b, "brandId") == Db.id(p, "brandId")
+                                      && Objects.equals(b.get("categoryId"), p.get("categoryId"))),
                   rejected.contains(id),
                   !p.containsKey("packageKnown") || Db.bool(p, "packageKnown"));
             })

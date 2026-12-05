@@ -20,6 +20,34 @@ public class CatalogCrawl {
         org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
   }
 
+  Db database() {
+    return db;
+  }
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 60000)
+  public void recoverAbandonedExecutions() {
+    db.update(
+        "UPDATE catalog_crawl_executions e SET"
+            + " e.stop_reason='CANCELLED',e.finished_at=CURRENT_TIMESTAMP(6) WHERE e.finished_at IS"
+            + " NULL AND NOT EXISTS(SELECT 1 FROM catalog_crawl_leases l WHERE"
+            + " l.source_id=e.source_id AND l.expires_at>CURRENT_TIMESTAMP(6))");
+  }
+
+  public static String canonicalUrl(String value) {
+    var u = java.net.URI.create(value).normalize();
+    String query = u.getRawQuery();
+    if (query != null)
+      query =
+          Arrays.stream(query.split("&"))
+              .filter(p -> !p.startsWith("utm_") && !p.startsWith("fbclid="))
+              .collect(java.util.stream.Collectors.joining("&"));
+    return u.getScheme().toLowerCase(Locale.ROOT)
+        + "://"
+        + u.getRawAuthority().toLowerCase(Locale.ROOT)
+        + u.getRawPath()
+        + (query == null || query.isBlank() ? "" : "?" + query);
+  }
+
   public boolean completedToday(String source) {
     var rows =
         db.rows(
@@ -40,8 +68,8 @@ public class CatalogCrawl {
     if (!old.isEmpty() && !"COMPLETE".equals(old.getFirst().get("status"))) {
       long id = Db.id(old.getFirst(), "id");
       db.update(
-          "UPDATE catalog_crawl_pages SET state='PENDING',attempts=0 WHERE crawl_id=? AND state IN"
-              + " ('FETCHING','FAILED')",
+          "UPDATE catalog_crawl_pages SET state='PENDING',attempts=0,error_reason=NULL WHERE"
+              + " crawl_id=? AND state IN ('FETCHING','FAILED')",
           id);
       db.update(
           "UPDATE catalog_crawls SET status='RUNNING',error_reason=NULL,finished_at=NULL WHERE"
@@ -53,14 +81,27 @@ public class CatalogCrawl {
   }
 
   public void add(long crawl, String url, String kind) {
-    url = url.split("#", 2)[0];
+    url = canonicalUrl(url);
     Db.require(url.length() <= 2000, "Source URL too long");
-    db.update(
-        "INSERT IGNORE INTO catalog_crawl_pages(crawl_id,url_hash,url,kind) VALUES(?,?,?,?)",
-        crawl,
-        LiveCatalog.hash(url),
-        url,
-        kind);
+    int inserted =
+        db.update(
+            "INSERT IGNORE INTO catalog_crawl_pages(crawl_id,url_hash,url,kind,depth)"
+                + " VALUES(?,?,?,?,?)",
+            crawl,
+            LiveCatalog.hash(url),
+            url,
+            kind,
+            CrawlBudget.childDepth(kind));
+    CrawlBudget.discovered(inserted);
+    if (inserted == 0
+        && CrawlBudget.current() != null
+        && Set.of("GVH", "GROBY", "COOP", "AUCHAN").contains(kind)
+        && !db.rows(
+                "SELECT id FROM catalog_crawl_pages WHERE crawl_id=? AND url_hash=? AND"
+                    + " state='FETCHING'",
+                crawl,
+                LiveCatalog.hash(url))
+            .isEmpty()) throw new CrawlBudget.Stop("REPEATED_CURSOR");
     if (kind.equals("PRODUCT"))
       db.update(
           "UPDATE catalog_crawl_pages SET state=IF(state='DONE' AND"
@@ -79,6 +120,7 @@ public class CatalogCrawl {
             crawl);
     if (rows.isEmpty()) return null;
     var row = rows.getFirst();
+    if (CrawlBudget.current() != null) CrawlBudget.current().page(row);
     db.update(
         "UPDATE catalog_crawl_pages SET"
             + " state='FETCHING',attempts=attempts+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
@@ -108,9 +150,7 @@ public class CatalogCrawl {
                           LiveCatalog.hash(content),
                           page.get("id"),
                           Db.str(page, "url").split("\\?", 2)[0])
-                      .isEmpty())
-                throw new IllegalStateException(
-                    "Repeated page content; source pagination did not advance");
+                      .isEmpty()) throw new CrawlBudget.Stop("REPEATED_CONTENT");
               importAndDiscover.run();
               db.update(
                   "UPDATE catalog_crawl_pages SET"
@@ -123,6 +163,7 @@ public class CatalogCrawl {
               db.update(
                   "UPDATE catalog_crawls SET updated_at=CURRENT_TIMESTAMP(6) WHERE id=?", crawl);
             });
+        CrawlBudget.completedPage();
         return;
       } catch (org.springframework.dao.TransientDataAccessException ex) {
         if (attempt >= 2) throw ex;
@@ -141,11 +182,13 @@ public class CatalogCrawl {
   }
 
   public void product(long crawl, String external, long product) {
-    db.update(
-        "INSERT IGNORE INTO catalog_crawl_products VALUES(?,?,?)",
-        crawl,
-        LiveCatalog.cut(external, 120),
-        product);
+    int inserted =
+        db.update(
+            "INSERT IGNORE INTO catalog_crawl_products VALUES(?,?,?)",
+            crawl,
+            LiveCatalog.cut(external, 120),
+            product);
+    CrawlBudget.product(inserted);
   }
 
   public void streamProduct(long crawl, String stream, String external) {
@@ -194,6 +237,14 @@ public class CatalogCrawl {
             + " status='RUNNING'",
         LiveCatalog.cut(Objects.toString(ex.getMessage(), "Interrupted"), 900),
         crawl);
+  }
+
+  public void paused(Map<String, Object> page) {
+    db.update(
+        "UPDATE catalog_crawl_pages SET"
+            + " state='PENDING',attempts=GREATEST(0,attempts-1),updated_at=CURRENT_TIMESTAMP(6)"
+            + " WHERE id=? AND state='FETCHING'",
+        page.get("id"));
   }
 
   public void failed(long crawl, Map<String, Object> page, Exception error) {

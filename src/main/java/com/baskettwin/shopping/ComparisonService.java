@@ -79,8 +79,9 @@ public class ComparisonService {
     var allOffers =
         db.rows(
             "SELECT o.* FROM current_offers c JOIN price_observations o ON o.id=c.observation_id"
-                + " WHERE c.product_id IN (SELECT product_id FROM shopping_list_items WHERE"
-                + " list_id=?)",
+                + " WHERE c.product_id=o.product_id AND c.store_id=o.store_id AND o.amount>0 AND"
+                + " o.quarantined=FALSE AND o.currency='HUF' AND c.product_id IN (SELECT product_id"
+                + " FROM shopping_list_items WHERE list_id=?)",
             Db.id(c, "listId"));
     var baskets = new ArrayList<Map<String, Object>>();
     Instant now = Instant.now();

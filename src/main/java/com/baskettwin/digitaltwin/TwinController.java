@@ -83,6 +83,7 @@ public class TwinController {
         "UPDATE digital_twins SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE"
             + " user_id=?",
         u);
+    twin.enqueue(u);
     return get();
   }
 
