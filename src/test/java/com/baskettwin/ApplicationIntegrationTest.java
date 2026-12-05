@@ -1352,6 +1352,21 @@ class ApplicationIntegrationTest {
   }
 
   @Test
+  void catalogJobsRequireAdminCsrfAndValidBounds() throws Exception {
+    String path = "/api/v1/admin/catalog/canonicalize/jobs";
+    mvc.perform(get(path + "/latest").with(user(Long.toString(uid))))
+        .andExpect(status().isForbidden());
+    mvc.perform(post(path).with(user(Long.toString(uid))).with(csrf()))
+        .andExpect(status().isForbidden());
+    mvc.perform(post(path).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isForbidden());
+    mvc.perform(post(path + "?limit=0").with(user("admin").roles("ADMIN")).with(csrf()))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get(path + "/latest").with(user("admin").roles("ADMIN")))
+        .andExpect(status().isNoContent());
+  }
+
+  @Test
   void shoppingTwinNewExecutionRecoversExhaustedFrontierWithoutRepeatingCompletedPages() {
     long run = db.insert("INSERT INTO catalog_crawls(source_id,status) VALUES('csv','INCOMPLETE')");
     crawls.add(run, "https://www.groby.hu/completed", "PRODUCT");

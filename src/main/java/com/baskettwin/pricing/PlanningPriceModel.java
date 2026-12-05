@@ -36,7 +36,11 @@ public class PlanningPriceModel {
         db.rows(
             "SELECT e.*,l.deposit actual_deposit,COALESCE(rc.name,e.retailer) reference_retailer"
                 + " FROM eligible_product_offers e LEFT JOIN retail_listings l ON"
-                + " e.offer_key=CONCAT('listing:',l.id) LEFT JOIN stores s ON s.id=e.store_id LEFT"
+                // Keep the listing primary key bare so MariaDB can use an indexed lookup.
+                // The namespace guard prevents an observation ID from matching a listing ID.
+                + " l.id=CASE WHEN e.offer_key LIKE 'listing:%' THEN"
+                + " CAST(SUBSTRING(e.offer_key,9) AS UNSIGNED) END"
+                + " LEFT JOIN stores s ON s.id=e.store_id LEFT"
                 + " JOIN retail_chains rc ON rc.id=s.chain_id WHERE e.product_id IN ("
                 + String.join(",", Collections.nCopies(ids.size(), "?"))
                 + ")",

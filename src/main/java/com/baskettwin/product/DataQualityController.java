@@ -12,6 +12,7 @@ public class DataQualityController {
   private final ProductEligibilityService eligibility;
   private final Db db;
   @org.springframework.beans.factory.annotation.Autowired private CatalogMaintenance maintenance;
+  @org.springframework.beans.factory.annotation.Autowired private CatalogMaintenanceJobs jobs;
 
   public DataQualityController(ProductEligibilityService eligibility, Db db) {
     this.eligibility = eligibility;
@@ -42,5 +43,20 @@ public class DataQualityController {
   @GetMapping("/catalog/metrics")
   public Map<String, Object> metrics() {
     return maintenance.metrics();
+  }
+
+  @PostMapping("/catalog/canonicalize/jobs")
+  @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
+  public CatalogMaintenanceJobs.Job startCanonicalization(
+      @RequestParam(defaultValue = "true") boolean dryRun,
+      @RequestParam(defaultValue = "100") int limit) {
+    return jobs.start(dryRun, limit);
+  }
+
+  @GetMapping("/catalog/canonicalize/jobs/latest")
+  public org.springframework.http.ResponseEntity<CatalogMaintenanceJobs.Job> latestCanonicalization() {
+    var job = jobs.latest();
+    return job == null ? org.springframework.http.ResponseEntity.noContent().build()
+        : org.springframework.http.ResponseEntity.ok(job);
   }
 }
