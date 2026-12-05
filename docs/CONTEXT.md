@@ -1,4 +1,4 @@
-Latest 2026-12-05 (Windows): Shopping Twin implementation on codex/shopping-twin-02. Read [the current handoff](handoffs/2026-12-05-shopping-twin-02.md) and [task](tasks/2026-12-05-shopping-twin-02.md). V15 is applied/immutable; real cloud/live deployment at localhost:5173 and backend:8081. Final actual E2E/publication remains in progress. Older Linux catalog counts below are not this machine.
+Latest 2026-12-05 (Windows): Shopping Twin implementation on codex/shopping-twin-02. Read [the current handoff](handoffs/2026-12-05-shopping-twin-02.md) and [task](tasks/2026-12-05-shopping-twin-02.md). V15 is applied/immutable; real cloud/live deployment at localhost:5173 and backend:8081. Complete: actual two-owner receipt/semantic/restart proof and integrated CI passed; all four main branches published. Snapshot: 8,299 real priced products, 231 excluded without an eligible offer. Incomplete source frontiers resume on the next bounded refresh. Older Linux catalog counts below are not this machine.
 
 # backend context
 
