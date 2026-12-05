@@ -10,7 +10,7 @@ See [the task](../tasks/2026-12-05-unified-baskets-01.md) and [operating guide](
 
 ## Verification
 
-- Backend: 137 tests passing across the full Maven verification and final focused type regression, with zero failures/errors/skips; JDK 21 Docker build passed. GitHub CI runs the entire suite on publication.
+- Backend: 137 tests passed in the full GitHub Maven verification, with zero failures/errors/skips; local full verification, focused regressions and JDK 21 Docker build also passed.
 - Frontend: 16 tests and TypeScript/Vite build passed. Existing lazy-loaded avatar bundle size warning remains.
 - Browser: six Playwright tests passed on final images with MariaDB V18 (21.6 seconds), covering mobile, upload/shopping/receipt learning, duplicate confirmation, profile and WebGL fallback.
 - A–E synthetic fixture totals: 1198, 1048, 948, approximately 1098, partial 299. Store A best match, Store C best verified price; no production fixture hardcoding. The live smoke did not require an estimated price; estimation provenance and ranking are covered by fixtures.
@@ -44,4 +44,17 @@ Real OpenRouter DeepSeek V4.1 Flash smoke: saved real milk and frankfurter prefe
 
 Six source frontiers are complete within their accessible scope; SPAR's direct source is leaflet discovery, not a full online product feed. Auchan remains honestly INCOMPLETE: 25,510 of 25,514 discovered pages completed, 26,824 source products, four pages without parseable product metadata after a retry. Daily collection resumes these failures. Complete traversal does not claim that public sources expose every physical-store product, current price, or shelf-stock status.
 
-Publication: the four `main` branches carry this task. Review the [backend CI](https://github.com/ai-hackathon-bp/backend/actions), [frontend CI](https://github.com/ai-hackathon-bp/frontend/actions), [database integration](https://github.com/ai-hackathon-bp/database/actions) and [runtime checks](https://github.com/ai-hackathon-bp/ai-runtime/actions) for the corresponding release commits. No remaining implementation blocker; source coverage and bounded semantic search limitations are stated above.
+## Published release and checks
+
+All four implementation commits are published on `main`; all corresponding GitHub checks passed:
+
+| Repository | Implementation commit | Successful CI |
+| --- | --- | --- |
+| backend | [70a27ae](https://github.com/ai-hackathon-bp/backend/commit/70a27aedde52fa89395bc20a176e5b8a4b04c678) | [run 47547676474](https://github.com/ai-hackathon-bp/backend/actions/runs/47547676474) |
+| frontend | [6b52d3d](https://github.com/ai-hackathon-bp/frontend/commit/6b52d3d14a27228b086c5ff4e866cdae96e77ada) | [run 47547677000](https://github.com/ai-hackathon-bp/frontend/actions/runs/47547677000) |
+| database | [55ba17a](https://github.com/ai-hackathon-bp/database/commit/55ba17af7f152690d061ff6f0324b45e51f6f203) | [run 47547693543](https://github.com/ai-hackathon-bp/database/actions/runs/47547693543) |
+| ai-runtime | [69faf5d](https://github.com/ai-hackathon-bp/ai-runtime/commit/69faf5dedb21284137dc340f0280bad91728c532) | [run 47547775417](https://github.com/ai-hackathon-bp/ai-runtime/actions/runs/47547775417) |
+
+GitHub backend verification ran all 137 tests with zero failures/errors/skips; frontend tests/build, database full-stack browser integration, and runtime Compose checks passed. Runtime validation was dispatched explicitly against its published commit. The final follow-up commit only records this release evidence and skips redundant CI.
+
+Both disposable Compose projects (`baskettwin-unified-test` and `baskettwin-unified-rehearsal`) and their volumes were removed. The production `baskettwin` containers remain healthy; database/upload volumes and the private pre-migration backup/audit files are preserved. No implementation blocker remains. Next operational work is normal daily collection, retrying the four incomplete Auchan pages, and reviewing deferred identity conflicts when additional source evidence becomes available.
