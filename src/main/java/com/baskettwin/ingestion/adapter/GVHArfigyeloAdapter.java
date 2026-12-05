@@ -93,6 +93,7 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
     categories.sort(Comparator.comparingInt(c -> priority(c.path("path").asText())));
     var seen = new HashSet<String>();
     int imported = 0, limit = sample ? 3 : config.maxProducts;
+    var discovered = new LinkedHashMap<Long, Map<String, LiveCatalog.GvhSku>>();
     String selectedParam = URLEncoder.encode(String.join(",", selected), StandardCharsets.UTF_8);
     Instant now = Instant.now();
     LocalDate today = LocalDate.now(ZoneId.of("Europe/Budapest"));
@@ -119,87 +120,96 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
           String external = p.path("id").asText();
           if (!seen.add(external)) continue;
           long product = catalog.product(p);
-          String url =
-              BASE
-                  + "/api/product/"
-                  + URLEncoder.encode(external, StandardCharsets.UTF_8)
-                  + "/shop/"
-                  + selectedParam;
-          Instant snapshotStarted = Instant.now();
-          var quotes = http.json(url).path("shops");
-          if (!quotes.isArray()) throw new IllegalStateException("GVH shop-price schema changed");
-          validateQuotes(quotes, selected);
-          var rows = new ArrayList<Map<String, String>>();
-          for (var shop : quotes) {
-            String shopId = shop.path("shopUuid").asText();
-            if (!selected.contains(shopId)) continue;
-            for (var price : shop.path("prices")) {
-              String type =
-                  switch (price.path("type").asText()) {
-                    case "NORMAL" -> "REGULAR";
-                    case "DISCOUNTED" -> "PROMOTION";
-                    case "LOYALTY" -> "LOYALTY";
-                    default -> "";
-                  };
-              if (type.isEmpty()
-                  || !price.path("amount").isNumber()
-                  || price.path("amount").decimalValue().signum() <= 0) continue;
-              var row = new LinkedHashMap<String, String>();
-              row.put(
-                  "externalId",
-                  LiveCatalog.hash(
-                      external
-                          + ":"
-                          + shopId
-                          + ":"
-                          + today
-                          + ":"
-                          + type
-                          + ":"
-                          + price.path("amount").asText()
-                          + ":"
-                          + p.path("returnFee").asText("0")));
-              row.put("productId", Long.toString(product));
-              row.put("storeId", Long.toString(storeIds.get(shopId)));
-              row.put("amount", price.path("amount").asText());
-              row.put("deposit", p.path("returnFee").asText("0"));
-              row.put("currency", "HUF");
-              row.put("scope", "PHYSICAL_STORE");
-              row.put("priceType", type);
-              row.put("membershipRequired", Boolean.toString(type.equals("LOYALTY")));
-              row.put("observedAt", now.toString());
-              row.put("validFrom", from.toString());
-              row.put("validUntil", until.toString());
-              row.put(
-                  "sourceUrl",
-                  BASE
-                      + "/api/product/"
-                      + URLEncoder.encode(external, StandardCharsets.UTF_8)
-                      + "/shop/"
-                      + URLEncoder.encode(shopId, StandardCharsets.UTF_8));
-              row.put("quality", "VERIFIED");
-              row.put("synthetic", "false");
-              row.put("availability", "UNKNOWN");
-              rows.add(row);
-            }
-          }
-          var result =
-              importer.reconcileSnapshot(
-                  id(),
-                  product,
-                  selected.stream().map(storeIds::get).toList(),
-                  rows,
-                  snapshotStarted);
-          if (!result.errors().isEmpty())
-            throw new IllegalStateException(
-                "GVH rows failed validation: " + result.errors().getFirst().message());
-          imported += result.imported();
+          discovered
+              .computeIfAbsent(product, k -> new LinkedHashMap<>())
+              .put(external, new LiveCatalog.GvhSku(external, p.path("returnFee").asText("0")));
           if (seen.size() >= limit) break outer;
         }
         if (offset + products.size() >= response.path("count").asInt(products.size())) break;
       }
     if (seen.isEmpty())
       throw new IllegalStateException("GVH returned no products in the configured region");
+    for (var entry : discovered.entrySet()) {
+      long product = entry.getKey();
+      var skus = entry.getValue();
+      for (var known : catalog.gvhSkus(product)) skus.putIfAbsent(known.externalId(), known);
+      Instant snapshotStarted = Instant.now();
+      var rows = new ArrayList<Map<String, String>>();
+      for (var sku : skus.values()) {
+        String external = sku.externalId();
+        String url =
+            BASE
+                + "/api/product/"
+                + URLEncoder.encode(external, StandardCharsets.UTF_8)
+                + "/shop/"
+                + selectedParam;
+        var quotes = http.json(url).path("shops");
+        if (!quotes.isArray()) throw new IllegalStateException("GVH shop-price schema changed");
+        validateQuotes(quotes, selected);
+        for (var shop : quotes) {
+          String shopId = shop.path("shopUuid").asText();
+          if (!selected.contains(shopId)) continue;
+          for (var price : shop.path("prices")) {
+            String type =
+                switch (price.path("type").asText()) {
+                  case "NORMAL" -> "REGULAR";
+                  case "DISCOUNTED" -> "PROMOTION";
+                  case "LOYALTY" -> "LOYALTY";
+                  default -> "";
+                };
+            if (type.isEmpty()
+                || !price.path("amount").isNumber()
+                || price.path("amount").decimalValue().signum() <= 0) continue;
+            var row = new LinkedHashMap<String, String>();
+            row.put(
+                "externalId",
+                LiveCatalog.hash(
+                    external
+                        + ":"
+                        + product
+                        + ":"
+                        + shopId
+                        + ":"
+                        + today
+                        + ":"
+                        + type
+                        + ":"
+                        + price.path("amount").asText()
+                        + ":"
+                        + sku.deposit()));
+            row.put("productId", Long.toString(product));
+            row.put("storeId", Long.toString(storeIds.get(shopId)));
+            row.put("amount", price.path("amount").asText());
+            row.put("deposit", sku.deposit());
+            row.put("currency", "HUF");
+            row.put("scope", "PHYSICAL_STORE");
+            row.put("priceType", type);
+            row.put("membershipRequired", Boolean.toString(type.equals("LOYALTY")));
+            row.put("observedAt", now.toString());
+            row.put("validFrom", from.toString());
+            row.put("validUntil", until.toString());
+            row.put(
+                "sourceUrl",
+                BASE
+                    + "/api/product/"
+                    + URLEncoder.encode(external, StandardCharsets.UTF_8)
+                    + "/shop/"
+                    + URLEncoder.encode(shopId, StandardCharsets.UTF_8));
+            row.put("quality", "VERIFIED");
+            row.put("synthetic", "false");
+            row.put("availability", "UNKNOWN");
+            rows.add(row);
+          }
+        }
+      }
+      var result =
+          importer.reconcileSnapshot(
+              id(), product, selected.stream().map(storeIds::get).toList(), rows, snapshotStarted);
+      if (!result.errors().isEmpty())
+        throw new IllegalStateException(
+            "GVH rows failed validation: " + result.errors().getFirst().message());
+      imported += result.imported();
+    }
     return imported;
   }
 

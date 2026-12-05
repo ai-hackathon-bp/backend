@@ -101,6 +101,7 @@ public class ProfileService {
     if (!profiles.isEmpty())
       try {
         for (var p : json.readTree(Db.str(profiles.getFirst(), "patterns"))) {
+          if ("ACCEPTED_ALTERNATIVE".equals(p.path("kind").asText())) continue;
           long product = p.path("productId").asLong();
           String intent = p.path("intent").asText();
           if (db.rows(

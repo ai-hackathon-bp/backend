@@ -13,6 +13,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ShoppingService {
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.product.CanonicalCatalog canonical;
+
   private final Db db;
   @org.springframework.beans.factory.annotation.Autowired private MatchingCoordinator coordinator;
 
@@ -66,23 +69,30 @@ public class ShoppingService {
                 + " p.id=c.product_id JOIN brands b ON b.id=p.brand_id WHERE c.item_id IN (SELECT"
                 + " id FROM shopping_list_items WHERE list_id=?) ORDER BY c.score DESC,p.id",
             id);
+    var productIds = new LinkedHashSet<Long>();
+    items.stream()
+        .filter(i -> i.get("productId") != null)
+        .forEach(i -> productIds.add(Db.id(i, "productId")));
+    candidates.forEach(p -> productIds.add(Db.id(p, "id")));
+    var products = new HashMap<Long, Map<String, Object>>();
+    if (!productIds.isEmpty())
+      eligibility
+          .decorateAll(
+              db.rows(
+                  CatalogService.PRODUCTS
+                      + " WHERE p.id IN ("
+                      + String.join(",", Collections.nCopies(productIds.size(), "?"))
+                      + ")",
+                  productIds.toArray()))
+          .forEach(p -> products.put(Db.id(p, "id"), p));
     for (var i : items) {
-      if (i.get("productId") != null) {
-        var product = catalog.product(Db.id(i, "productId"));
-        if (Boolean.TRUE.equals(product.get("purchasable"))) i.put("product", product);
-        else {
-          i.put("productId", null);
-          i.put("matchType", "UNRESOLVED");
-          i.put(
-              "explanation", "No verified priced product found. Edit the item or refresh prices.");
-        }
-      }
+      if (i.get("productId") != null) i.put("product", products.get(Db.id(i, "productId")));
       i.put(
           "alternatives",
           candidates.stream()
-              .filter(
-                  c -> Db.id(c, "itemId") == Db.id(i, "id") && eligibility.eligible(Db.id(c, "id")))
-              .map(eligibility::decorate)
+              .filter(c -> Db.id(c, "itemId") == Db.id(i, "id"))
+              .map(c -> products.get(Db.id(c, "id")))
+              .filter(p -> p != null && Boolean.TRUE.equals(p.get("purchasable")))
               .toList());
     }
     list.put("items", items);
@@ -139,6 +149,8 @@ public class ShoppingService {
 
   @Transactional
   public Map<String, Object> edit(long user, long id, ListEdit edit) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     get(user, id);
     Db.conflict(
         db.update(
@@ -149,12 +161,17 @@ public class ShoppingService {
                 user,
                 edit.version())
             == 1);
+    db.update(
+        "DELETE c FROM comparison_choices c JOIN shopping_list_items i ON i.id=c.item_id WHERE"
+            + " i.list_id=?",
+        id);
     var existing =
         db.rows("SELECT id FROM shopping_list_items WHERE list_id=?", id).stream()
             .map(r -> Db.id(r, "id"))
             .toList();
     var retained = new HashSet<Long>();
     for (var i : edit.items()) {
+      Long productId = i.productId() == null ? null : canonical.canonical(i.productId());
       String cat = ProductNormalizer.category(i.intent() + " " + i.rawText());
       Long itemId = i.id();
       if (itemId != null) {
@@ -172,7 +189,7 @@ public class ShoppingService {
             i.packageSizeHint(),
             Objects.toString(i.dietaryConstraints(), ""),
             i.confirmed(),
-            i.productId(),
+            productId,
             i.productId() != null,
             itemId);
       } else {
@@ -190,7 +207,7 @@ public class ShoppingService {
             i.packageSizeHint(),
             Objects.toString(i.dietaryConstraints(), ""),
             i.confirmed(),
-            i.productId(),
+            productId,
             i.productId() != null);
       }
     }
@@ -215,6 +232,13 @@ public class ShoppingService {
         Db.str(
             db.one("SELECT dietary_constraints FROM user_settings WHERE user_id=?", user),
             "dietaryConstraints");
+    if ("RESOLVED".equals(snapshot.get("status"))
+        && items.stream()
+            .allMatch(
+                i ->
+                    i.get("resolvedTwinVersion") != null
+                        && Db.id(i, "resolvedTwinVersion") == twinVersion
+                        && contextMatches(Db.str(i, "matchingContext"), global))) return snapshot;
     for (var i : items) {
       if (System.nanoTime() > deadline - java.time.Duration.ofSeconds(55).toNanos())
         throw new org.springframework.web.server.ResponseStatusException(
@@ -271,6 +295,8 @@ public class ShoppingService {
                 match,
                 json.writeValueAsString(
                     Map.of(
+                        "globalConstraints",
+                        global,
                         "preferenceProductIds",
                         personal.stream().map(Candidate::productId).toList(),
                         "evidenceReceiptIds",
@@ -287,6 +313,7 @@ public class ShoppingService {
     }
     return tx.execute(
         status -> {
+          db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
           db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
           Db.conflict(
               Db.id(db.one("SELECT version FROM digital_twins WHERE user_id=?", user), "version")
@@ -309,33 +336,48 @@ public class ShoppingService {
                   == 1);
           for (var entry : pending) {
             var match = entry.match();
-            if (match.preferred() != null)
-              Db.conflict(eligibility.eligible(match.preferred().productId()));
+            Long preferred =
+                match.preferred() == null
+                    ? null
+                    : canonical.canonical(match.preferred().productId());
+            if (preferred != null) Db.conflict(eligibility.eligible(preferred));
             db.update(
                 "UPDATE shopping_list_items SET"
-                    + " product_id=?,explanation=?,match_type=?,confidence=?,matching_provider=?,matching_context=?"
+                    + " product_id=?,explanation=?,match_type=?,confidence=?,matching_provider=?,matching_context=?,resolved_twin_version=?"
                     + " WHERE id=? AND list_id=?",
-                match.preferred() == null ? null : match.preferred().productId(),
+                preferred,
                 match.explanation(),
                 match.matchType(),
                 match.metadata().confidence(),
                 match.metadata().provider(),
                 entry.context(),
+                twinVersion,
                 entry.itemId(),
                 id);
             db.update("DELETE FROM shopping_item_candidates WHERE item_id=?", entry.itemId());
             var options = new ArrayList<>(match.alternatives());
             if (match.preferred() != null) options.addFirst(match.preferred());
             int rank = options.size();
-            for (var candidate : options)
-              if (eligibility.eligible(candidate.productId()))
+            var retainedProducts = new HashSet<Long>();
+            for (var candidate : options) {
+              long candidateId = canonical.canonical(candidate.productId());
+              if (retainedProducts.add(candidateId) && eligibility.eligible(candidateId))
                 db.update(
                     "INSERT INTO shopping_item_candidates(item_id,product_id,score) VALUES(?,?,?)",
                     entry.itemId(),
-                    candidate.productId(),
+                    candidateId,
                     rank--);
+            }
           }
           return get(user, id);
         });
+  }
+
+  private boolean contextMatches(String context, String global) {
+    try {
+      return json.readTree(context).path("globalConstraints").asText().equals(global);
+    } catch (Exception e) {
+      return false;
+    }
   }
 }

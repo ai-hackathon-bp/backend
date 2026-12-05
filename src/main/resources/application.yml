@@ -44,6 +44,15 @@ management:
     health:
       show-details: never
 app:
+  baskets:
+    estimate-days: ${ESTIMATE_HISTORY_DAYS:30}
+    estimate-min-evidence: ${ESTIMATE_MIN_EVIDENCE:2}
+    same-store-min-evidence: ${ESTIMATE_SAME_STORE_MIN_EVIDENCE:1}
+    weight:
+      preference: ${BASKET_WEIGHT_PREFERENCE:0.40}
+      cost: ${BASKET_WEIGHT_COST:0.35}
+      distance: ${BASKET_WEIGHT_DISTANCE:0.15}
+      reliability: ${BASKET_WEIGHT_RELIABILITY:0.10}
   ai:
     candidate-limit: ${AI_CANDIDATE_LIMIT:24}
   ai-provider: ${AI_PROVIDER:mock}

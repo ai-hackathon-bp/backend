@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.*;
 public class DataQualityController {
   private final ProductEligibilityService eligibility;
   private final Db db;
+  @org.springframework.beans.factory.annotation.Autowired private CatalogMaintenance maintenance;
 
   public DataQualityController(ProductEligibilityService eligibility, Db db) {
     this.eligibility = eligibility;
@@ -29,5 +30,17 @@ public class DataQualityController {
   @PostMapping("/catalog/validate")
   public Map<String, Object> validate() {
     return eligibility.validateCatalog();
+  }
+
+  @PostMapping("/catalog/canonicalize")
+  public Map<String, Object> canonicalize(
+      @RequestParam(defaultValue = "true") boolean dryRun,
+      @RequestParam(defaultValue = "100") int limit) {
+    return maintenance.run(!dryRun, limit);
+  }
+
+  @GetMapping("/catalog/metrics")
+  public Map<String, Object> metrics() {
+    return maintenance.metrics();
   }
 }

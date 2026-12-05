@@ -27,3 +27,7 @@ Use the database cloud overlay with server-only `OPENROUTER_API_KEY`. DeepSeek V
 ## Shopping Twin upgrade
 
 The current personal profile, priced matching, durable semantic learning and bounded ingestion contract is in [database/docs/SHOPPING_TWIN.md](https://github.com/ai-hackathon-bp/database/blob/main/docs/SHOPPING_TWIN.md). Read [the task](docs/tasks/2026-12-05-shopping-twin-02.md) and [handoff](docs/handoffs/2026-12-05-shopping-twin-02.md) before further agent work. The default live deployment uses server-side `deepseek/deepseek-v4.1-flash` through OpenRouter; the local Ollama runtime remains optional.
+
+## Canonical catalog and store baskets
+
+V16–V18 add audited canonical identity, independent assortment evidence and contextual substitution learning. Preferred products are resolved once per reviewed list/Twin context; each store receives its own compatible basket, evidence-based estimates and configurable ranking. DeepSeek semantic requests are deduplicated and bounded; prices remain deterministic. See [canonical basket operations and API](https://github.com/ai-hackathon-bp/database/blob/main/docs/CANONICAL_BASKETS.md) and [ADR-0004](https://github.com/ai-hackathon-bp/database/blob/main/docs/decisions/ADR-0004-canonical-store-baskets.md).

@@ -14,6 +14,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class LiveCatalog {
   private final Db db;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.product.CanonicalCatalog canonical;
+
   private final TransactionTemplate tx;
 
   public LiveCatalog(Db db, TransactionTemplate tx) {
@@ -99,6 +103,19 @@ public class LiveCatalog {
             }));
   }
 
+  public record GvhSku(String externalId, String deposit) {}
+
+  public List<GvhSku> gvhSkus(long product) {
+    return db
+        .rows(
+            "SELECT external_id,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_data,'$.returnFee')),'0')"
+                + " deposit FROM external_product_mappings WHERE source_id='gvh' AND product_id=?",
+            product)
+        .stream()
+        .map(row -> new GvhSku(Db.str(row, "externalId"), Db.str(row, "deposit")))
+        .toList();
+  }
+
   public long product(JsonNode p) {
     return Objects.requireNonNull(
         tx.execute(
@@ -121,78 +138,22 @@ public class LiveCatalog {
                   amount.signum() > 0 && amount.compareTo(BigDecimal.valueOf(100000)) < 0,
                   "Invalid source package size");
               if (!packageKnown) amount = BigDecimal.ONE;
+              String priceUnit = ProductNormalizer.normalize(p.path("unitTitle").asText("db"));
               boolean variable =
                   packageKnown
-                      && !p.path("unitTitle").asText("db").equals("db")
-                      && !unit.equals("PIECE");
-              String category = ProductNormalizer.category(name);
-              db.update(
-                  "INSERT IGNORE INTO product_categories(id,name) VALUES(?,?)", category, category);
-              long brand = brand("Not specified by source");
-              var mapping =
-                  db.rows(
-                      "SELECT product_id FROM external_product_mappings WHERE source_id='gvh' AND"
-                          + " external_id=?",
-                      external);
-              Long id =
-                  mapping.isEmpty() || mapping.getFirst().get("productId") == null
-                      ? null
-                      : Db.id(mapping.getFirst(), "productId");
-              if (id == null && external.matches("[0-9]{8,14}")) {
-                var same =
-                    db.rows(
-                        "SELECT p.id FROM products p JOIN product_identifiers i ON"
-                            + " i.product_id=p.id WHERE i.value=? AND p.synthetic=false",
-                        external);
-                if (!same.isEmpty()) id = Db.id(same.getFirst(), "id");
-              }
-              String image = p.path("imageUrl").asText();
-              if (id == null)
-                id =
-                    db.insert(
-                        "INSERT INTO"
-                            + " products(category_id,brand_id,name,package_amount,package_unit,image_url,synthetic)"
-                            + " VALUES(?,?,?,?,?,?,false)",
-                        category,
-                        brand,
-                        cut(name, 200),
-                        amount,
-                        unit,
-                        cut(image, 1000));
-              else
-                db.update(
-                    "UPDATE products SET"
-                        + " category_id=?,name=?,package_amount=?,package_unit=?,image_url=? WHERE"
-                        + " id=? AND synthetic=false",
-                    category,
-                    cut(name, 200),
-                    amount,
-                    unit,
-                    cut(image, 1000),
-                    id);
-              db.update(
-                  "UPDATE products SET variable_weight=?,dietary_tags=?,package_known=? WHERE id=?",
-                  variable,
-                  ProductNormalizer.dietaryTags(name),
-                  packageKnown,
-                  id);
-              if (external.matches("[0-9]{8,14}"))
-                db.update(
-                    "INSERT IGNORE INTO product_identifiers(product_id,value) VALUES(?,?)",
-                    id,
-                    external);
-              db.update(
-                  "INSERT IGNORE INTO product_aliases(product_id,alias,language) VALUES(?,?,'hu')",
-                  id,
-                  cut(ProductNormalizer.normalize(name), 200));
-              db.update(
-                  "INSERT INTO external_product_mappings(source_id,external_id,product_id,raw_data)"
-                      + " VALUES('gvh',?,?,?) ON DUPLICATE KEY UPDATE"
-                      + " product_id=VALUES(product_id),raw_data=VALUES(raw_data),updated_at=CURRENT_TIMESTAMP(6)",
+                      && !unit.equals("PIECE")
+                      && Set.of("kg", "g", "l", "ml").contains(priceUnit);
+              return canonical.resolve(
+                  "gvh",
                   external,
-                  id,
-                  p.toString());
-              return id;
+                  name,
+                  amount,
+                  unit,
+                  1,
+                  packageKnown,
+                  variable,
+                  p.path("imageUrl").asText(),
+                  p);
             }));
   }
 
@@ -226,68 +187,23 @@ public class LiveCatalog {
                   raw.path("default_quantity_name").asText().equals("kg") ? "KG" : "L",
                   1));
     var parsed = size.orElse(new ProductNormalizer.PackageSize(BigDecimal.ONE, "PIECE", 1));
-    String category = ProductNormalizer.category(name);
-    db.update("INSERT IGNORE INTO product_categories(id,name) VALUES(?,?)", category, category);
-    String brandName = raw == null ? "" : raw.path("brandName").asText("");
-    long brand = brand(brandName.isBlank() ? "Not specified by source" : cut(brandName, 100));
-    var mapping =
-        db.rows(
-            "SELECT product_id FROM external_product_mappings WHERE source_id=? AND external_id=?",
-            source,
-            cut(external, 120));
-    Long id =
-        mapping.isEmpty() || mapping.getFirst().get("productId") == null
-            ? null
-            : Db.id(mapping.getFirst(), "productId");
-    // Placeholder fields satisfy the legacy schema; package_known=false prohibits pricing
-    // arithmetic.
-    if (id == null)
-      id =
-          db.insert(
-              "INSERT INTO"
-                  + " products(category_id,brand_id,name,package_amount,package_unit,multipack,synthetic,package_known,variable_weight,dietary_tags)"
-                  + " VALUES(?,?,?,?,?,?,false,?,?,?)",
-              category,
-              brand,
-              cut(name, 200),
-              parsed.amount(),
-              parsed.unit(),
-              parsed.multipack(),
-              size.isPresent(),
-              variable,
-              ProductNormalizer.dietaryTags(name));
-    else
-      db.update(
-          "UPDATE products SET"
-              + " category_id=?,brand_id=?,name=?,package_amount=?,package_unit=?,multipack=?,package_known=?,variable_weight=?,dietary_tags=?"
-              + " WHERE id=? AND synthetic=false",
-          category,
-          brand,
-          cut(name, 200),
-          parsed.amount(),
-          parsed.unit(),
-          parsed.multipack(),
-          size.isPresent(),
-          variable,
-          ProductNormalizer.dietaryTags(name),
-          id);
-    db.update(
-        "INSERT INTO external_product_mappings(source_id,external_id,product_id,raw_data)"
-            + " VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE"
-            + " product_id=VALUES(product_id),raw_data=VALUES(raw_data),updated_at=CURRENT_TIMESTAMP(6)",
+    return canonical.resolve(
         source,
         cut(external, 120),
-        id,
-        raw == null ? "{}" : raw.toString());
-    db.update(
-        "INSERT IGNORE INTO product_aliases(product_id,alias,language) VALUES(?,?,'hu')",
-        id,
-        cut(ProductNormalizer.normalize(name), 200));
-    return id;
+        name,
+        parsed.amount(),
+        parsed.unit(),
+        parsed.multipack(),
+        size.isPresent(),
+        variable,
+        "",
+        raw);
   }
 
   @org.springframework.transaction.annotation.Transactional
   public void linkListing(String source, Listing row, long product) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+    product = canonical.canonical(product);
     if (!listing(source, row)) return;
     db.update(
         "UPDATE retail_listings SET product_id=? WHERE source_id=? AND external_id=?",

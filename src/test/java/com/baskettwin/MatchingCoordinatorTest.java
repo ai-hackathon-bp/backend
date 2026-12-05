@@ -41,21 +41,21 @@ class MatchingCoordinatorTest {
   @Test
   void rejectsFabricatedIdsAndUnpricedSelections() {
     var eligibility = mock(ProductEligibilityService.class);
-    when(eligibility.eligible(1)).thenReturn(true);
+    when(eligibility.offers(anyCollection())).thenReturn(Map.of(1L, Map.of("amount", 499)));
     var model = mock(ProductMatchingProvider.class);
     var input = new MatchingInput("cola", null, List.of(), List.of(product(1)), null);
     var coordinator = new MatchingCoordinator(model, eligibility, new ObjectMapper());
     when(model.match(input)).thenReturn(result(product(999), List.of()));
     assertThrows(RuntimeException.class, () -> coordinator.match(1, 1, input));
     when(model.match(input)).thenReturn(result(product(1), List.of()));
-    when(eligibility.eligible(1)).thenReturn(false);
+    when(eligibility.offers(anyCollection())).thenReturn(Map.of());
     assertThrows(RuntimeException.class, () -> coordinator.match(1, 1, input));
   }
 
   @Test
-  void cachedResultsRemainOwnerVersionAndPriceScoped() {
+  void semanticCacheIsOwnerVersionScopedWhilePricesRevalidateIndependently() {
     var eligibility = mock(ProductEligibilityService.class);
-    when(eligibility.eligible(1)).thenReturn(true);
+    when(eligibility.offers(anyCollection())).thenReturn(Map.of(1L, Map.of("amount", 499)));
     when(eligibility.offer(1)).thenReturn(Map.of("amount", 499));
     var model = mock(ProductMatchingProvider.class);
     var input = new MatchingInput("cola", null, List.of(), List.of(product(1)), null);
@@ -67,17 +67,17 @@ class MatchingCoordinatorTest {
     coordinator.match(2, 1, input);
     coordinator.match(1, 2, input);
     verify(model, times(3)).match(input);
-    when(eligibility.offer(1)).thenReturn(Map.of("amount", 599));
+    when(eligibility.offers(anyCollection())).thenReturn(Map.of(1L, Map.of("amount", 599)));
     coordinator.match(1, 2, input);
-    verify(model, times(4)).match(input);
-    when(eligibility.eligible(1)).thenReturn(false);
+    verify(model, times(3)).match(input);
+    when(eligibility.offers(anyCollection())).thenReturn(Map.of());
     assertThrows(RuntimeException.class, () -> coordinator.match(1, 2, input));
   }
 
   @Test
   void refusesOtherUsersEvidenceAndExplicitZeroMismatch() {
     var eligibility = mock(ProductEligibilityService.class);
-    when(eligibility.eligible(1)).thenReturn(true);
+    when(eligibility.offers(anyCollection())).thenReturn(Map.of(1L, Map.of("amount", 499)));
     var model = mock(ProductMatchingProvider.class);
     var in = new MatchingInput("cola", null, List.of(), List.of(product(1)), null);
     when(model.match(in)).thenReturn(result(product(1), List.of(999L)));

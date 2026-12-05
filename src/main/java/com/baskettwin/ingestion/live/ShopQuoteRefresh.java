@@ -16,6 +16,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class ShopQuoteRefresh {
+  private static final org.slf4j.Logger log =
+      org.slf4j.LoggerFactory.getLogger(ShopQuoteRefresh.class);
   private final Db db;
   private final RetailHttp http;
   private final PriceImportService importer;
@@ -38,19 +40,61 @@ public class ShopQuoteRefresh {
     long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
     var mappings =
         db
-            .rows("SELECT external_id,store_id FROM external_store_mappings WHERE source_id='gvh'")
+            .rows(
+                "SELECT external_id,store_id,r.name chain FROM external_store_mappings m JOIN"
+                    + " stores s ON s.id=m.store_id LEFT JOIN retail_chains r ON r.id=s.chain_id"
+                    + " WHERE m.source_id='gvh'")
             .stream()
             .filter(m -> shops.contains(Db.id(m, "storeId")))
             .toList();
-    for (long product : products.stream().distinct().toList()) {
+    for (long product : products.stream().distinct().limit(40).toList()) {
       var source =
           db.rows(
               "SELECT external_id,raw_data FROM external_product_mappings WHERE source_id='gvh' AND"
                   + " product_id=?",
               product);
       if (source.isEmpty()) continue;
-      for (int offset = 0; offset < mappings.size(); offset += 100) {
-        var group = mappings.subList(offset, Math.min(offset + 100, mappings.size()));
+      // Chain metadata narrows quote requests only; it is never promoted to physical price/stock.
+      var declaredChains = new HashSet<String>();
+      boolean completeChainMetadata = true;
+      var aliasChains = new HashMap<String, Set<String>>();
+      for (var mapping : source) {
+        try {
+          var metadata = json.readTree(Db.str(mapping, "rawData"));
+          var chains =
+              metadata.has("pricesOfChainStores")
+                  ? metadata.path("pricesOfChainStores")
+                  : metadata.path("chainStores");
+          boolean known = chains.isArray() && !chains.isEmpty();
+          var names = new HashSet<String>();
+          for (var chain : chains) {
+            String name =
+                com.baskettwin.product.ProductNormalizer.normalize(chain.path("name").asText());
+            if (name.isBlank()) known = false;
+            else {
+              declaredChains.add(name);
+              names.add(name);
+            }
+          }
+          if (known) aliasChains.put(Db.str(mapping, "externalId"), names);
+          else completeChainMetadata = false;
+        } catch (Exception ex) {
+          completeChainMetadata = false;
+        }
+      }
+      var productMappings =
+          completeChainMetadata
+              ? mappings.stream()
+                  .filter(
+                      m ->
+                          Db.str(m, "chain").isBlank()
+                              || declaredChains.contains(
+                                  com.baskettwin.product.ProductNormalizer.normalize(
+                                      Db.str(m, "chain"))))
+                  .toList()
+              : mappings;
+      for (int offset = 0; offset < productMappings.size(); offset += 100) {
+        var group = productMappings.subList(offset, Math.min(offset + 100, productMappings.size()));
         var external = group.stream().map(m -> Db.str(m, "externalId")).sorted().toList();
         String key = LiveCatalog.hash(String.join(",", external));
         var checked =
@@ -63,72 +107,95 @@ public class ShopQuoteRefresh {
         try {
           if (System.nanoTime() >= deadline)
             throw new IllegalStateException("Quote refresh deadline");
-          String productExternal = Db.str(source.getFirst(), "externalId"),
-              base =
-                  "https://arfigyelo.gvh.hu/api/product/"
-                      + URLEncoder.encode(productExternal, StandardCharsets.UTF_8)
-                      + "/shop/";
           Instant snapshotStarted = Instant.now();
-          var quotes =
-              http.interactiveJson(
-                      base + URLEncoder.encode(String.join(",", external), StandardCharsets.UTF_8),
-                      deadline)
-                  .path("shops");
-          if (!quotes.isArray()) throw new IllegalStateException("Invalid GVH quote response");
-          GVHArfigyeloAdapter.validateQuotes(quotes, external);
-          var raw = json.readTree(Db.str(source.getFirst(), "rawData"));
-          String deposit = raw.path("returnFee").asText("0");
-          Instant now = Instant.now();
-          var day = LocalDate.now(ZoneId.of("Europe/Budapest"));
-          Instant from = day.atStartOfDay(ZoneId.of("Europe/Budapest")).toInstant(),
-              until = day.plusDays(1).atStartOfDay(ZoneId.of("Europe/Budapest")).toInstant();
           var rows = new ArrayList<Map<String, String>>();
-          for (var shop : quotes) {
-            String externalShop = shop.path("shopUuid").asText();
-            var mapped =
-                group.stream()
-                    .filter(m -> Db.str(m, "externalId").equals(externalShop))
-                    .findFirst();
-            if (mapped.isEmpty()) continue;
-            for (var price : shop.path("prices")) {
-              String type =
-                  switch (price.path("type").asText()) {
-                    case "NORMAL" -> "REGULAR";
-                    case "DISCOUNTED" -> "PROMOTION";
-                    case "LOYALTY" -> "LOYALTY";
-                    default -> throw new IllegalStateException("Unknown quote type");
-                  };
-              var row = new LinkedHashMap<String, String>();
-              row.put(
-                  "externalId",
-                  LiveCatalog.hash(
-                      productExternal
-                          + ":"
-                          + externalShop
-                          + ":"
-                          + day
-                          + ":"
-                          + type
-                          + ":"
-                          + price.path("amount").asText()
-                          + ":"
-                          + deposit));
-              row.put("productId", Long.toString(product));
-              row.put("storeId", mapped.get().get("storeId").toString());
-              row.put("amount", price.path("amount").asText());
-              row.put("deposit", deposit);
-              row.put("currency", "HUF");
-              row.put("scope", "PHYSICAL_STORE");
-              row.put("priceType", type);
-              row.put("membershipRequired", Boolean.toString(type.equals("LOYALTY")));
-              row.put("observedAt", now.toString());
-              row.put("validFrom", from.toString());
-              row.put("validUntil", until.toString());
-              row.put("sourceUrl", base + externalShop);
-              row.put("quality", "VERIFIED");
-              row.put("synthetic", "false");
-              row.put("availability", "UNKNOWN");
-              rows.add(row);
+          for (var sourceMapping : source) {
+            if (System.nanoTime() >= deadline)
+              throw new IllegalStateException("Quote refresh deadline");
+            var names = aliasChains.get(Db.str(sourceMapping, "externalId"));
+            var aliasGroup =
+                names == null
+                    ? group
+                    : group.stream()
+                        .filter(
+                            m ->
+                                Db.str(m, "chain").isBlank()
+                                    || names.contains(
+                                        com.baskettwin.product.ProductNormalizer.normalize(
+                                            Db.str(m, "chain"))))
+                        .toList();
+            if (aliasGroup.isEmpty()) continue;
+            var aliasExternal =
+                aliasGroup.stream().map(m -> Db.str(m, "externalId")).sorted().toList();
+            String productExternal = Db.str(sourceMapping, "externalId"),
+                base =
+                    "https://arfigyelo.gvh.hu/api/product/"
+                        + URLEncoder.encode(productExternal, StandardCharsets.UTF_8)
+                        + "/shop/";
+            var quotes =
+                http.interactiveJson(
+                        base
+                            + URLEncoder.encode(
+                                String.join(",", aliasExternal), StandardCharsets.UTF_8),
+                        deadline)
+                    .path("shops");
+            if (!quotes.isArray()) throw new IllegalStateException("Invalid GVH quote response");
+            GVHArfigyeloAdapter.validateQuotes(quotes, aliasExternal);
+            var raw = json.readTree(Db.str(sourceMapping, "rawData"));
+            String deposit = raw.path("returnFee").asText("0");
+            Instant now = Instant.now();
+            var day = LocalDate.now(ZoneId.of("Europe/Budapest"));
+            Instant from = day.atStartOfDay(ZoneId.of("Europe/Budapest")).toInstant(),
+                until = day.plusDays(1).atStartOfDay(ZoneId.of("Europe/Budapest")).toInstant();
+            for (var shop : quotes) {
+              String externalShop = shop.path("shopUuid").asText();
+              var mapped =
+                  aliasGroup.stream()
+                      .filter(m -> Db.str(m, "externalId").equals(externalShop))
+                      .findFirst();
+              if (mapped.isEmpty()) continue;
+              for (var price : shop.path("prices")) {
+                String type =
+                    switch (price.path("type").asText()) {
+                      case "NORMAL" -> "REGULAR";
+                      case "DISCOUNTED" -> "PROMOTION";
+                      case "LOYALTY" -> "LOYALTY";
+                      default -> throw new IllegalStateException("Unknown quote type");
+                    };
+                var row = new LinkedHashMap<String, String>();
+                row.put(
+                    "externalId",
+                    LiveCatalog.hash(
+                        productExternal
+                            + ":"
+                            + product
+                            + ":"
+                            + externalShop
+                            + ":"
+                            + day
+                            + ":"
+                            + type
+                            + ":"
+                            + price.path("amount").asText()
+                            + ":"
+                            + deposit));
+                row.put("productId", Long.toString(product));
+                row.put("storeId", mapped.get().get("storeId").toString());
+                row.put("amount", price.path("amount").asText());
+                row.put("deposit", deposit);
+                row.put("currency", "HUF");
+                row.put("scope", "PHYSICAL_STORE");
+                row.put("priceType", type);
+                row.put("membershipRequired", Boolean.toString(type.equals("LOYALTY")));
+                row.put("observedAt", now.toString());
+                row.put("validFrom", from.toString());
+                row.put("validUntil", until.toString());
+                row.put("sourceUrl", base + externalShop);
+                row.put("quality", "VERIFIED");
+                row.put("synthetic", "false");
+                row.put("availability", "UNKNOWN");
+                rows.add(row);
+              }
             }
           }
           importer.reconcileSnapshot(
@@ -143,10 +210,16 @@ public class ShopQuoteRefresh {
               product,
               key);
         } catch (Exception ex) {
+          log.warn(
+              "quote_refresh product={} shops={} failure={}",
+              product,
+              group.size(),
+              ex.getClass().getSimpleName());
           warnings.add(
               "Exact shop quotes could not be refreshed for a selected product; existing valid"
                   + " observations remain usable.");
-          return warnings;
+          if (System.nanoTime() >= deadline) return warnings.stream().distinct().toList();
+          // A failed product/shop group must not prevent other intentions receiving valid quotes.
         }
       }
     }

@@ -87,21 +87,23 @@ public class CatalogService {
         personalContext(user, category).stream()
             .filter(c -> !c.rejected() && (c.explicitPreference() || c.observationCount() > 0))
             .toList();
-    return pool.stream()
-        .filter(
-            c ->
-                (category.equals("other") || category.equals(c.category()))
-                    && com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input))
-        .sorted(
-            Comparator.<Candidate>comparingDouble(
-                    c ->
-                        retrievalScore(c, description, quantity, unit, selected)
-                            + contextSimilarity(c, anchors))
-                .reversed()
-                .thenComparingLong(Candidate::productId))
-        .limit(Math.max(10, Math.min(30, candidateLimit)))
-        .map(c -> c.withOffer(eligibility.offer(c.productId())))
-        .toList();
+    var ranked =
+        pool.stream()
+            .filter(
+                c ->
+                    (category.equals("other") || category.equals(c.category()))
+                        && com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input))
+            .sorted(
+                Comparator.<Candidate>comparingDouble(
+                        c ->
+                            retrievalScore(c, description, quantity, unit, selected)
+                                + contextSimilarity(c, anchors))
+                    .reversed()
+                    .thenComparingLong(Candidate::productId))
+            .limit(Math.max(10, Math.min(30, candidateLimit)))
+            .toList();
+    var offers = eligibility.offers(ranked.stream().map(Candidate::productId).toList());
+    return ranked.stream().map(c -> c.withOffer(offers.get(c.productId()))).toList();
   }
 
   public List<Candidate> personalContext(long user, String category) {
@@ -171,9 +173,10 @@ public class CatalogService {
     var evidence =
         db.rows(
             "SELECT e.product_id,e.receipt_id FROM purchase_events e JOIN receipt_item_matches m ON"
-                + " m.receipt_item_id=e.receipt_item_id AND m.status<>'SUBSTITUTION' JOIN receipts"
-                + " r ON r.id=e.receipt_id JOIN digital_twins t ON t.user_id=e.user_id WHERE"
-                + " e.user_id=? AND (t.reset_at IS NULL OR r.confirmed_at>t.reset_at)",
+                + " m.receipt_item_id=e.receipt_item_id AND m.status<>'SUBSTITUTION' AND"
+                + " e.contextual_substitution=FALSE JOIN receipts r ON r.id=e.receipt_id JOIN"
+                + " digital_twins t ON t.user_id=e.user_id WHERE e.user_id=? AND (t.reset_at IS"
+                + " NULL OR r.confirmed_at>t.reset_at)",
             user);
     return products.stream()
         .map(

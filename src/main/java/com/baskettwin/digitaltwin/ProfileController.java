@@ -15,6 +15,9 @@ public class ProfileController {
   @org.springframework.beans.factory.annotation.Autowired
   private com.baskettwin.storage.UploadStorage uploads;
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.product.CanonicalCatalog canonical;
+
   private final Db db;
   private final TwinService twin;
   private final ProfileService profile;
@@ -51,14 +54,16 @@ public class ProfileController {
   @PatchMapping("/digital-twin/learned-associations")
   @Transactional
   public Map<String, Object> association(@Valid @RequestBody Association a) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+    long productId = canonical.canonical(a.productId());
     long user = CurrentUser.id();
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
-    db.one("SELECT id FROM products WHERE id=?", a.productId());
+    db.one("SELECT id FROM products WHERE id=?", productId);
     if (!a.blocked())
       for (var old : profile.associations(user))
         if (ProductNormalizer.normalize(a.intent())
                 .equals(ProductNormalizer.normalize(Db.str(old, "intent")))
-            && Db.id(old, "productId") != a.productId())
+            && Db.id(old, "productId") != productId)
           db.update(
               "INSERT INTO twin_association_overrides(user_id,intent,product_id,blocked)"
                   + " VALUES(?,?,?,TRUE) ON DUPLICATE KEY UPDATE blocked=TRUE",
@@ -70,7 +75,7 @@ public class ProfileController {
             + " ON DUPLICATE KEY UPDATE blocked=VALUES(blocked)",
         user,
         ProductNormalizer.normalize(a.intent()),
-        a.productId(),
+        productId,
         a.blocked());
     changed(user);
     return get();
@@ -125,6 +130,8 @@ public class ProfileController {
   @DeleteMapping("/digital-twin/purchase-history")
   @Transactional
   public Map<String, Object> clearHistory() {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     long u = CurrentUser.id();
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", u);
     for (var file :

@@ -160,7 +160,20 @@ class ApplicationIntegrationTest {
     var c = compare.create(uid, Db.id(l, "id"), 47.4979, 19.0402, 3);
     var b = baskets(c);
     assertEquals(new BigDecimal("3690.00"), c.get("bestTotal"));
-    assertEquals(new BigDecimal("600.00"), c.get("savings"));
+    assertEquals(
+        Db.money(
+                (Map<String, Object>)
+                    b.stream()
+                        .filter(
+                            x ->
+                                Objects.equals(
+                                    ((Map<?, ?>) x.get("store")).get("id"),
+                                    ((Map<?, ?>) c.get("baselineStore")).get("id")))
+                        .findFirst()
+                        .orElseThrow(),
+                "total")
+            .subtract(Db.money(c, "bestTotal")),
+        c.get("savings"));
     assertEquals(2, Db.id((Map<String, Object>) b.getFirst().get("store"), "id"));
     var partial =
         b.stream()
@@ -176,7 +189,7 @@ class ApplicationIntegrationTest {
             .filter(x -> Db.id((Map<String, Object>) x.get("store"), "id") == 5)
             .findFirst()
             .orElseThrow();
-    assertEquals("CONFIRMED_MISSING", missing.get("coverage"));
+    assertEquals("PARTIAL_OR_UNKNOWN", missing.get("coverage"));
   }
 
   @Test
@@ -329,7 +342,8 @@ class ApplicationIntegrationTest {
             .findFirst()
             .orElseThrow();
     assertNull(b.get("total"));
-    assertEquals(0, ((Number) b.get("pricedItems")).intValue());
+    assertEquals(0, ((Number) b.get("verifiedPriceItems")).intValue());
+    assertEquals(1, ((Number) b.get("estimatedPriceItems")).intValue());
   }
 
   Map<String, String> row(String ext, long store) {

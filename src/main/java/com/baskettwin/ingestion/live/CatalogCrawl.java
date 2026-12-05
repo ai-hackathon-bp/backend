@@ -181,7 +181,13 @@ public class CatalogCrawl {
         });
   }
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.product.CanonicalCatalog canonical;
+
+  @org.springframework.transaction.annotation.Transactional
   public void product(long crawl, String external, long product) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+    product = canonical.canonical(product);
     int inserted =
         db.update(
             "INSERT IGNORE INTO catalog_crawl_products VALUES(?,?,?)",

@@ -10,6 +10,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class OpenFoodFactsAdapter implements ProductCatalogAdapter {
   private final Db db;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.product.CanonicalCatalog canonical;
+
   private final SourceHttp http;
   private final ObjectMapper json;
   private final boolean enabled;
@@ -59,6 +63,36 @@ public class OpenFoodFactsAdapter implements ProductCatalogAdapter {
                 + barcode
                 + "?fields=code,product_name,brands,quantity,categories_tags,labels_tags,image_front_url",
             5000);
+    if (result.path("status").asInt() == 1 && result.path("product").isObject()) {
+      var source = result.path("product");
+      String name = source.path("product_name").asText();
+      String gtin =
+          com.baskettwin.product.ProductIdentity.verifiedGtin(source.path("code").asText());
+      if (!name.isBlank()
+          && gtin != null
+          && gtin.equals(com.baskettwin.product.ProductIdentity.verifiedGtin(barcode))) {
+        var raw = ((com.fasterxml.jackson.databind.node.ObjectNode) source).deepCopy();
+        raw.put("gtin", source.path("code").asText());
+        raw.put("brandName", source.path("brands").asText());
+        var size =
+            com.baskettwin.product.ProductNormalizer.packageSize(source.path("quantity").asText());
+        var pack =
+            size.orElse(
+                new com.baskettwin.product.ProductNormalizer.PackageSize(
+                    java.math.BigDecimal.ONE, "PIECE", 1));
+        canonical.resolve(
+            "off",
+            barcode,
+            name,
+            pack.amount(),
+            pack.unit(),
+            pack.multipack(),
+            size.isPresent(),
+            false,
+            source.path("image_front_url").asText(),
+            raw);
+      }
+    }
     db.update(
         "INSERT INTO external_product_mappings(source_id,external_id,raw_data) VALUES('off',?,?) ON"
             + " DUPLICATE KEY UPDATE raw_data=VALUES(raw_data),updated_at=CURRENT_TIMESTAMP(6)",

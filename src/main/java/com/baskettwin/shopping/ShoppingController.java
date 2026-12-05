@@ -33,26 +33,58 @@ public class ShoppingController {
       @DecimalMin("-180") @DecimalMax("180") double longitude,
       @DecimalMin("0.1") @DecimalMax("20") double radius) {}
 
-  public record Preferences(@DecimalMin("-90") @DecimalMax("90") double latitude, @DecimalMin("-180") @DecimalMax("180") double longitude, @DecimalMin("0.1") @DecimalMax("20") double radius, @NotBlank @Size(max=200) String locationLabel, @NotNull @Size(max=40) List<@Size(max=80) String> chains, @Pattern(regexp="price|nearest|balance") @NotNull String ranking) {}
+  public record Preferences(
+      @DecimalMin("-90") @DecimalMax("90") double latitude,
+      @DecimalMin("-180") @DecimalMax("180") double longitude,
+      @DecimalMin("0.1") @DecimalMax("20") double radius,
+      @NotBlank @Size(max = 200) String locationLabel,
+      @NotNull @Size(max = 40) List<@Size(max = 80) String> chains,
+      @Pattern(regexp = "price|match|nearest|balance") @NotNull String ranking) {}
+
   @GetMapping("/shopping-lists/{id}/preferences")
-  public Map<String,Object> preferences(@PathVariable long id) {
+  public Map<String, Object> preferences(@PathVariable long id) {
     shopping.get(CurrentUser.id(), id);
-    var rows=db.rows("SELECT * FROM shopping_preferences WHERE list_id=?",id);
-    if(rows.isEmpty()) return Map.of();
-    var row=rows.getFirst();row.put("chains",Db.str(row,"chains").isEmpty()?List.of():Arrays.asList(Db.str(row,"chains").split("\\|")));return row;
+    var rows = db.rows("SELECT * FROM shopping_preferences WHERE list_id=?", id);
+    if (rows.isEmpty()) return Map.of();
+    var row = rows.getFirst();
+    row.put(
+        "chains",
+        Db.str(row, "chains").isEmpty()
+            ? List.of()
+            : Arrays.asList(Db.str(row, "chains").split("\\|")));
+    return row;
   }
+
   @PutMapping("/shopping-lists/{id}/preferences")
-  public Map<String,Object> savePreferences(@PathVariable long id,@Valid @RequestBody Preferences p) {
-    shopping.get(CurrentUser.id(),id);
-    Db.require(p.chains().stream().noneMatch(c->c.contains("|")),"Invalid chain");
-    db.update("INSERT INTO shopping_preferences(list_id,latitude,longitude,radius,location_label,chains,ranking) VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE latitude=VALUES(latitude),longitude=VALUES(longitude),radius=VALUES(radius),location_label=VALUES(location_label),chains=VALUES(chains),ranking=VALUES(ranking)",id,p.latitude(),p.longitude(),p.radius(),p.locationLabel(),String.join("|",p.chains()),p.ranking());
+  public Map<String, Object> savePreferences(
+      @PathVariable long id, @Valid @RequestBody Preferences p) {
+    shopping.get(CurrentUser.id(), id);
+    Db.require(p.chains().stream().noneMatch(c -> c.contains("|")), "Invalid chain");
+    db.update(
+        "INSERT INTO"
+            + " shopping_preferences(list_id,latitude,longitude,radius,location_label,chains,ranking)"
+            + " VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE"
+            + " latitude=VALUES(latitude),longitude=VALUES(longitude),radius=VALUES(radius),location_label=VALUES(location_label),chains=VALUES(chains),ranking=VALUES(ranking)",
+        id,
+        p.latitude(),
+        p.longitude(),
+        p.radius(),
+        p.locationLabel(),
+        String.join("|", p.chains()),
+        p.ranking());
     return preferences(id);
   }
+
   @GetMapping("/shopping-lists/{id}/comparison")
-  public Map<String,Object> latestComparison(@PathVariable long id) {
-    shopping.get(CurrentUser.id(),id);
-    var c=db.one("SELECT id FROM shopping_comparisons WHERE list_id=? AND user_id=? ORDER BY id DESC LIMIT 1",id,CurrentUser.id());
-    return comparisons.get(CurrentUser.id(),Db.id(c,"id"));
+  public Map<String, Object> latestComparison(@PathVariable long id) {
+    shopping.get(CurrentUser.id(), id);
+    var c =
+        db.one(
+            "SELECT id FROM shopping_comparisons WHERE list_id=? AND user_id=? ORDER BY id DESC"
+                + " LIMIT 1",
+            id,
+            CurrentUser.id());
+    return comparisons.get(CurrentUser.id(), Db.id(c, "id"));
   }
 
   public record Selection(@Positive long itemId, @Positive long productId) {}
@@ -70,8 +102,12 @@ public class ShoppingController {
     String fixture = storage.fixtureFor(f.hash());
     if (fixture != null) storage.requireDemo(CurrentUser.id());
     return shopping.create(
-        CurrentUser.id(), new com.baskettwin.ai.dto.AiModels.ExtractionInput(
-            "shopping-list".equals(fixture) ? fixture : null, null, f.hash(), storage.read(CurrentUser.id(), f.id())));
+        CurrentUser.id(),
+        new com.baskettwin.ai.dto.AiModels.ExtractionInput(
+            "shopping-list".equals(fixture) ? fixture : null,
+            null,
+            f.hash(),
+            storage.read(CurrentUser.id(), f.id())));
   }
 
   @GetMapping("/shopping-lists")
@@ -132,5 +168,40 @@ public class ShoppingController {
   @PostMapping("/comparisons/{id}/recalculate")
   public Map<String, Object> recalculate(@PathVariable long id, @Valid @RequestBody Selection s) {
     return comparisons.recalculate(CurrentUser.id(), id, s.itemId(), s.productId());
+  }
+
+  public record StoreSelection(
+      @Positive long storeId,
+      @Positive long itemId,
+      @Positive long productId,
+      @Pattern(regexp = "ACCEPT|REJECT") @NotNull String action) {}
+
+  @PostMapping("/comparisons/{id}/store-choice")
+  public Map<String, Object> choose(@PathVariable long id, @Valid @RequestBody StoreSelection s) {
+    return comparisons.choose(
+        CurrentUser.id(), id, s.storeId(), s.itemId(), s.productId(), s.action());
+  }
+
+  @PostMapping("/comparisons/{id}/refresh")
+  public Map<String, Object> refresh(@PathVariable long id) {
+    return comparisons.refresh(CurrentUser.id(), id);
+  }
+
+  public record SubstitutePolicy(boolean allowed) {}
+
+  @PutMapping("/shopping-lists/{id}/items/{itemId}/substitution")
+  public Map<String, Object> policy(
+      @PathVariable long id, @PathVariable long itemId, @RequestBody SubstitutePolicy policy) {
+    shopping.get(CurrentUser.id(), id);
+    Db.require(
+        db.update(
+                "UPDATE shopping_list_items SET substitution_allowed=? WHERE id=? AND list_id=?",
+                policy.allowed(),
+                itemId,
+                id)
+            == 1,
+        "Item not found");
+    db.update("UPDATE shopping_lists SET version=version+1 WHERE id=?", id);
+    return shopping.get(CurrentUser.id(), id);
   }
 }

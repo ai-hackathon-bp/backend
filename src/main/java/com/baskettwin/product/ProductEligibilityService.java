@@ -70,6 +70,33 @@ public class ProductEligibilityService {
     return result;
   }
 
+  public Map<Long, Map<String, Object>> offers(Collection<Long> ids) {
+    var result = new HashMap<Long, Map<String, Object>>();
+    if (ids.isEmpty()) return result;
+    for (var row :
+        db.rows(
+            "SELECT * FROM (SELECT e.*,ROW_NUMBER() OVER(PARTITION BY product_id ORDER BY"
+                + " amount+deposit,observed_at DESC,offer_key) offer_rank FROM"
+                + " eligible_product_offers e WHERE product_id IN ("
+                + String.join(",", Collections.nCopies(ids.size(), "?"))
+                + ")) x WHERE offer_rank=1",
+            ids.toArray())) {
+      row.put("comparisonEligible", "PHYSICAL_STORE".equals(row.get("priceScope")));
+      result.put(Db.id(row, "productId"), row);
+    }
+    return result;
+  }
+
+  public List<Map<String, Object>> decorateAll(List<Map<String, Object>> products) {
+    var offers = offers(products.stream().map(p -> Db.id(p, "id")).distinct().toList());
+    for (var p : products) {
+      var offer = offers.get(Db.id(p, "id"));
+      p.put("currentOffer", offer);
+      p.put("purchasable", offer != null);
+    }
+    return products;
+  }
+
   public Map<String, Object> decorate(Map<String, Object> product) {
     var offer = offer(Db.id(product, "id"));
     product.put("currentOffer", offer);

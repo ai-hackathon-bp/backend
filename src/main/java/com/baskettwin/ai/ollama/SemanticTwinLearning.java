@@ -63,7 +63,7 @@ public class SemanticTwinLearning {
     var evidence =
         db.rows(
             "SELECT"
-                + " e.product_id,e.receipt_id,e.intent,e.category_id,p.name,p.dietary_tags,p.package_amount,p.package_unit,b.name"
+                + " e.product_id,e.receipt_id,e.intent,e.category_id,e.contextual_substitution,e.preferred_product_id,e.recommended_product_id,e.substitution_reason,e.substitute_accepted,p.name,p.dietary_tags,p.package_amount,p.package_unit,b.name"
                 + " brand,m.status FROM purchase_events e JOIN products p ON p.id=e.product_id JOIN"
                 + " brands b ON b.id=p.brand_id JOIN receipts r ON r.id=e.receipt_id JOIN"
                 + " receipt_item_matches m ON m.receipt_item_id=e.receipt_item_id JOIN"
@@ -84,7 +84,11 @@ public class SemanticTwinLearning {
                       AiJson.string(),
                       "kind",
                       AiJson.enumeration(
-                          "USUAL_PRODUCT", "BRAND_VARIANT", "PACKAGE", "INTENT_ASSOCIATION"),
+                          "USUAL_PRODUCT",
+                          "BRAND_VARIANT",
+                          "PACKAGE",
+                          "INTENT_ASSOCIATION",
+                          "ACCEPTED_ALTERNATIVE"),
                       "receiptIds",
                       AiJson.array(AiJson.string()))));
       var response =
@@ -94,9 +98,11 @@ public class SemanticTwinLearning {
                   + " Hungarian/English synonyms, normalize intent labels, and distinguish"
                   + " occasional purchases from repeated choices. Every pattern must cite supplied"
                   + " receipts that actually contain its product. A SUBSTITUTION is not evidence of"
-                  + " preference. Never infer health, religion, income, personality or dietary"
-                  + " restrictions. Do not invent facts; empty patterns are valid. Return only the"
-                  + " schema.",
+                  + " preference. A contextual_substitution or SUBSTITUTION can only support"
+                  + " ACCEPTED_ALTERNATIVE, never usual product, brand or intent preference. Use"
+                  + " the original intent, preferred and recommended IDs and reason as context."
+                  + " Never infer health, religion, income, personality or dietary restrictions. Do"
+                  + " not invent facts; empty patterns are valid. Return only the schema.",
               Map.of("confirmedPurchases", evidence),
               null,
               schema);
@@ -110,7 +116,12 @@ public class SemanticTwinLearning {
             evidence.stream()
                 .filter(
                     e ->
-                        Db.id(e, "productId") == product && !"SUBSTITUTION".equals(e.get("status")))
+                        Db.id(e, "productId") == product
+                            && ("ACCEPTED_ALTERNATIVE".equals(p.path("kind").asText())
+                                ? (Db.bool(e, "contextualSubstitution")
+                                    || "SUBSTITUTION".equals(e.get("status")))
+                                : (!Db.bool(e, "contextualSubstitution")
+                                    && !"SUBSTITUTION".equals(e.get("status")))))
                 .toList();
         if (productEvidence.isEmpty() || !seen.add(intent + ":" + product)) continue;
         var validIds = productEvidence.stream().map(e -> Db.id(e, "receiptId")).distinct().toList();

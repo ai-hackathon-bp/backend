@@ -49,12 +49,33 @@ public class MatchingCoordinator {
                   + ":"
                   + version
                   + ":"
-                  + json.writeValueAsString(in)
-                  + ":"
                   + json.writeValueAsString(
-                      in.candidates().stream()
-                          .map(c -> eligibility.offer(c.productId()))
-                          .toList()));
+                      List.of(
+                          in.intent(),
+                          Objects.toString(in.brandHint(), ""),
+                          in.dietaryConstraints(),
+                          Objects.toString(in.explicitProductId(), ""),
+                          in.description(),
+                          in.quantity(),
+                          in.unit(),
+                          Objects.toString(in.packageHint(), ""),
+                          in.candidates().stream()
+                              .map(
+                                  c ->
+                                      List.of(
+                                          c.productId(),
+                                          c.name(),
+                                          c.brand(),
+                                          c.packageAmount(),
+                                          c.packageUnit(),
+                                          c.multipack(),
+                                          c.dietaryTags(),
+                                          c.historyScore(),
+                                          c.observationCount(),
+                                          c.explicitPreference(),
+                                          c.rejected()))
+                              .toList(),
+                          in.personalContext().stream().map(Candidate::productId).toList())));
     } catch (Exception e) {
       throw new IllegalStateException("Cannot prepare matching context");
     }
@@ -64,10 +85,12 @@ public class MatchingCoordinator {
         cached != null && cached.expires() > System.currentTimeMillis()
             ? cached.value()
             : provider.match(in);
+    var freshOffers =
+        eligibility.offers(in.candidates().stream().map(Candidate::productId).toList());
     var allowed =
         in.candidates().stream()
             .filter(
-                c -> CatalogMatchingRules.eligible(c, in) && eligibility.eligible(c.productId()))
+                c -> CatalogMatchingRules.eligible(c, in) && freshOffers.containsKey(c.productId()))
             .map(Candidate::productId)
             .toList();
     Db.require(

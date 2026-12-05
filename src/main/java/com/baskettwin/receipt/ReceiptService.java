@@ -15,6 +15,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ReceiptService {
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.product.CanonicalCatalog canonical;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.transaction.support.TransactionTemplate tx;
+
   private final Db db;
   private final ReceiptExtractionProvider extraction;
   private final TwinService twin;
@@ -49,10 +55,8 @@ public class ReceiptService {
       @DecimalMin("0") @DecimalMax("100000000") BigDecimal total,
       @NotEmpty @Size(max = 200) List<@Valid LineEdit> items) {}
 
-  @Transactional
   public Map<String, Object> scan(
       long user, Long session, UploadStorage.StoredFile file, String fixture) {
-    db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     if (session != null)
       db.one("SELECT id FROM shopping_sessions WHERE id=? AND user_id=?", session, user);
     String hash =
@@ -72,39 +76,51 @@ public class ReceiptService {
         extraction.extract(
             new ExtractionInput(
                 fixture, null, hash, file == null ? null : storage.read(user, file.id())));
-    long id =
-        db.insert(
-            "INSERT INTO"
-                + " receipts(user_id,session_id,store_id,store_name,purchased_at,total,file_id,file_hash,mocked,provider,confidence,warning)"
-                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            user,
-            session,
-            x.storeId(),
-            x.storeName(),
-            java.sql.Timestamp.from(x.purchasedAt()),
-            x.total(),
-            file == null ? null : file.id(),
-            hash,
-            x.metadata().mocked(),
-            x.metadata().provider(),
-            x.metadata().confidence(),
-            x.metadata().warning());
-    for (var l : x.items())
-      db.update(
-          "INSERT INTO"
-              + " receipt_items(receipt_id,raw_description,normalized_description,product_id,quantity,unit_price,line_total,barcode,confidence)"
-              + " VALUES(?,?,?,?,?,?,?,?,?)",
-          id,
-          l.rawDescription(),
-          l.normalizedDescription(),
-          l.productId(),
-          l.quantity(),
-          l.unitPrice(),
-          l.lineTotal(),
-          l.barcode(),
-          l.confidence());
-    reconcile(user, id);
-    return get(user, id);
+    return tx.execute(
+        transaction -> {
+          db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+          db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
+          var duplicate =
+              db.rows("SELECT id FROM receipts WHERE user_id=? AND file_hash=?", user, hash);
+          if (!duplicate.isEmpty()) {
+            var receipt = get(user, Db.id(duplicate.getFirst(), "id"));
+            receipt.put("duplicate", true);
+            return receipt;
+          }
+          long id =
+              db.insert(
+                  "INSERT INTO"
+                      + " receipts(user_id,session_id,store_id,store_name,purchased_at,total,file_id,file_hash,mocked,provider,confidence,warning)"
+                      + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  user,
+                  session,
+                  x.storeId(),
+                  x.storeName(),
+                  java.sql.Timestamp.from(x.purchasedAt()),
+                  x.total(),
+                  file == null ? null : file.id(),
+                  hash,
+                  x.metadata().mocked(),
+                  x.metadata().provider(),
+                  x.metadata().confidence(),
+                  x.metadata().warning());
+          for (var l : x.items())
+            db.update(
+                "INSERT INTO"
+                    + " receipt_items(receipt_id,raw_description,normalized_description,product_id,quantity,unit_price,line_total,barcode,confidence)"
+                    + " VALUES(?,?,?,?,?,?,?,?,?)",
+                id,
+                l.rawDescription(),
+                l.normalizedDescription(),
+                l.productId() == null ? null : canonical.canonical(l.productId()),
+                l.quantity(),
+                l.unitPrice(),
+                l.lineTotal(),
+                l.barcode(),
+                l.confidence());
+          reconcile(user, id);
+          return get(user, id);
+        });
   }
 
   public Map<String, Object> get(long user, long id) {
@@ -134,6 +150,8 @@ public class ReceiptService {
 
   @Transactional
   public Map<String, Object> reconcile(long user, long id) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     db.one("SELECT id FROM receipts WHERE id=? AND user_id=? FOR UPDATE", id, user);
     var r = get(user, id);
     Db.require(!"CONFIRMED".equals(r.get("status")), "Confirmed receipts cannot be edited");
@@ -167,6 +185,11 @@ public class ReceiptService {
               match == null || match.get("productId") == null ? null : Db.id(match, "productId"),
               Db.str(line, "categoryId"),
               match == null ? null : Db.str(match, "categoryId"));
+      if (match != null
+          && match.get("preferredProductId") != null
+          && line.get("productId") != null
+          && !Objects.equals(match.get("preferredProductId"), line.get("productId"))
+          && !"UNPLANNED_PURCHASE".equals(status)) status = "SUBSTITUTION";
       db.update(
           "INSERT INTO receipt_item_matches(receipt_item_id,session_item_id,status) VALUES(?,?,?)"
               + " ON DUPLICATE KEY UPDATE"
@@ -180,6 +203,8 @@ public class ReceiptService {
 
   @Transactional
   public Map<String, Object> edit(long user, long id, Edit e) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     var r = get(user, id);
     Db.require(!"CONFIRMED".equals(r.get("status")), "Confirmed receipts cannot be edited");
     Db.require(
@@ -202,9 +227,10 @@ public class ReceiptService {
     db.update("DELETE FROM receipt_items WHERE receipt_id=?", id);
     var matched = new HashSet<Long>();
     for (var l : e.items()) {
+      Long productId = l.productId() == null ? null : canonical.canonical(l.productId());
       String name = l.rawDescription();
-      if (l.productId() != null) {
-        var p = db.one("SELECT name FROM products WHERE id=?", l.productId());
+      if (productId != null) {
+        var p = db.one("SELECT name FROM products WHERE id=?", productId);
         name = Db.str(p, "name");
       }
       String status = Objects.toString(l.matchStatus(), "UNKNOWN");
@@ -229,13 +255,13 @@ public class ReceiptService {
                 r.get("sessionId"));
         if (status.equals("EXACT_MATCH"))
           Db.require(
-              l.productId() != null
+              productId != null
                   && si.get("productId") != null
-                  && l.productId().longValue() == Db.id(si, "productId"),
+                  && productId.longValue() == Db.id(si, "productId"),
               "Exact match requires the recommended product");
         if (status.equals("EQUIVALENT_PRODUCT") || status.equals("SUBSTITUTION")) {
-          Db.require(l.productId() != null, "Select a product");
-          var p = db.one("SELECT * FROM products WHERE id=?", l.productId());
+          Db.require(productId != null, "Select a product");
+          var p = db.one("SELECT * FROM products WHERE id=?", productId);
           Db.require(
               Objects.equals(si.get("categoryId"), p.get("categoryId")),
               "Substitution must match the intended category");
@@ -252,7 +278,7 @@ public class ReceiptService {
               id,
               l.rawDescription(),
               name,
-              l.productId(),
+              productId,
               l.quantity(),
               l.unitPrice(),
               l.lineTotal(),
@@ -268,11 +294,15 @@ public class ReceiptService {
 
   @Transactional
   public Map<String, Object> confirm(long user, long id) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     return confirm(user, id, Db.id(get(user, id), "version"));
   }
 
   @Transactional
   public Map<String, Object> confirm(long user, long id, long expectedVersion) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     var r = db.one("SELECT * FROM receipts WHERE id=? AND user_id=? FOR UPDATE", id, user);
     long version = Db.id(r, "version");
@@ -283,8 +313,10 @@ public class ReceiptService {
     Db.conflict(expectedVersion == version);
     var lines =
         db.rows(
-            "SELECT i.*,p.category_id,m.status,m.session_item_id,si.intent FROM receipt_items i"
-                + " LEFT JOIN products p ON p.id=i.product_id JOIN receipt_item_matches m ON"
+            "SELECT"
+                + " i.*,p.category_id,m.status,m.session_item_id,si.intent,si.preferred_product_id,si.product_id"
+                + " recommended_product_id,si.substitution_reason FROM receipt_items i LEFT JOIN"
+                + " products p ON p.id=i.product_id JOIN receipt_item_matches m ON"
                 + " m.receipt_item_id=i.id LEFT JOIN shopping_session_items si ON"
                 + " si.id=m.session_item_id WHERE i.receipt_id=?",
             id);
@@ -316,6 +348,22 @@ public class ReceiptService {
             line.get("lineTotal"),
             r.get("purchasedAt"));
       }
+      boolean contextual =
+          "SUBSTITUTION".equals(status)
+              || line.get("preferredProductId") != null
+                  && line.get("productId") != null
+                  && !Objects.equals(line.get("preferredProductId"), line.get("productId"));
+      db.update(
+          "UPDATE purchase_events SET"
+              + " preferred_product_id=?,recommended_product_id=?,substitution_reason=?,contextual_substitution=?,substitute_accepted=?"
+              + " WHERE receipt_item_id=? AND user_id=?",
+          line.get("preferredProductId"),
+          line.get("recommendedProductId"),
+          line.get("substitutionReason"),
+          contextual,
+          contextual,
+          line.get("id"),
+          user);
       db.update(
           "UPDATE receipt_item_matches SET confirmed=true WHERE receipt_item_id=?",
           Db.id(line, "id"));
@@ -345,6 +393,8 @@ public class ReceiptService {
 
   @Transactional
   public Map<String, Object> reopen(long user, long id, long version) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     var receipt = db.one("SELECT * FROM receipts WHERE id=? AND user_id=? FOR UPDATE", id, user);
     Db.conflict(Db.id(receipt, "version") == version);
@@ -362,6 +412,8 @@ public class ReceiptService {
 
   @Transactional
   public void delete(long user, long id) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     get(user, id);
     db.update("DELETE FROM receipts WHERE id=? AND user_id=?", id, user);

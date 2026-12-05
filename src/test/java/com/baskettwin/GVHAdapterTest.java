@@ -109,4 +109,25 @@ class GVHAdapterTest {
                                         && row.get("availability").equals("UNKNOWN"))),
             any());
   }
+
+  @Test
+  void mergedSourceAliasesReconcileAsOneCompleteSnapshot() throws Exception {
+    var source =
+        adapter(
+            "{\"shops\":[{\"shopUuid\":\"a\",\"prices\":[{\"type\":\"NORMAL\",\"amount\":249}]}]}");
+    when(catalog.gvhSkus(42L))
+        .thenReturn(List.of(new LiveCatalog.GvhSku("alias-not-in-sample", "0")));
+    source.sync(true);
+    verify(importer, times(1))
+        .reconcileSnapshot(
+            eq("gvh"),
+            eq(42L),
+            eq(List.of(7L, 8L)),
+            argThat(
+                rows ->
+                    rows.size() == 2
+                        && !rows.get(0).get("externalId").equals(rows.get(1).get("externalId"))),
+            any());
+    verify(http).json(contains("/product/alias-not-in-sample/shop/"));
+  }
 }

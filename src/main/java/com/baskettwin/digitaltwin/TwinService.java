@@ -20,10 +20,13 @@ public class TwinService {
 
   @Transactional
   public void rebuild(long user) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     db.update("DELETE FROM twin_preferences WHERE user_id=? AND source='INFERRED'", user);
     db.update("DELETE FROM user_intent_aliases WHERE user_id=?", user);
     db.update("DELETE FROM twin_semantic_profiles WHERE user_id=?", user);
+    db.update("DELETE FROM substitution_semantic_cache WHERE user_id=?", user);
     var events =
         db.rows(
             "SELECT e.*,r.confirmed_at,m.status FROM purchase_events e JOIN receipt_item_matches m"
@@ -33,7 +36,7 @@ public class TwinService {
             user);
     var grouped = new LinkedHashMap<Long, List<Map<String, Object>>>();
     for (var e : events)
-      if (!"SUBSTITUTION".equals(e.get("status")))
+      if (!"SUBSTITUTION".equals(e.get("status")) && !Db.bool(e, "contextualSubstitution"))
         grouped.computeIfAbsent(Db.id(e, "productId"), x -> new ArrayList<>()).add(e);
     for (var group : grouped.values()) {
       var first = group.getFirst();
@@ -82,7 +85,9 @@ public class TwinService {
             id,
             Db.id(e, "id"));
         String intent = Db.str(e, "intent");
-        if (!intent.isBlank() && !"SUBSTITUTION".equals(e.get("status")))
+        if (!intent.isBlank()
+            && !"SUBSTITUTION".equals(e.get("status"))
+            && !Db.bool(e, "contextualSubstitution"))
           db.update(
               "INSERT INTO user_intent_aliases(user_id,intent,product_id) VALUES(?,?,?) ON"
                   + " DUPLICATE KEY UPDATE observations=observations+1",
@@ -156,8 +161,11 @@ public class TwinService {
 
   @Transactional
   public void reset(long user) {
+    db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
     db.update("DELETE FROM twin_semantic_profiles WHERE user_id=?", user);
+    db.update("DELETE FROM substitution_semantic_cache WHERE user_id=?", user);
     db.update("DELETE FROM twin_learning_jobs WHERE user_id=?", user);
     db.update("DELETE FROM twin_association_overrides WHERE user_id=?", user);
     db.update("DELETE FROM twin_brand_preferences WHERE user_id=?", user);
