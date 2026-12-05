@@ -2,3 +2,9 @@ target/
 uploads/
 .env
 *.log
+
+# Local editor and credential files
+.idea/
+.vscode/
+.env.*
+!.env.example

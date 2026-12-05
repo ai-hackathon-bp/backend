@@ -1,0 +1,12 @@
+# <task-id>: <cél>
+- Állapot: planned | active | blocked | review | done
+- Tulajdonos / integrátor:
+- Frissítés (ISO 8601 időzónával):
+- Repók / branch-ek / fájlok:
+- Elfogadási feltételek:
+- Foglalás / koordinátori visszaigazolás:
+- Függőségek:
+- Elvégzett munka:
+- Ellenőrzések:
+- Blokkolók / következő lépés:
+- Commit / PR / handoff:
