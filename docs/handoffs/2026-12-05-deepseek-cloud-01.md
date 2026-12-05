@@ -25,6 +25,19 @@ The deployed stack is under `/home/adytm/github/baskettwin-deepseek`; all existi
 
 ## Publication and operation
 
-Publish backend and frontend first, then database integration and runtime documentation; fast-forward canonical main branches, no history rewrite. Run GitHub backend/frontend/integration/runtime checks. No API key is needed in GitHub CI because it uses explicit mocks and isolated HTTP stubs. Real cloud smoke requires the private server key and incurs normal provider usage.
+Backend, frontend, database integration and runtime documentation are published to canonical main branches without history rewrite. All GitHub checks passed (links below). No API key is needed in GitHub CI because it uses explicit mocks and isolated HTTP stubs. Real cloud smoke requires the private server key and incurs normal provider usage.
 
 Use `sh scripts/start-live-data.sh` or `./scripts/start-live-data.ps1` from database. `/dev` shows provider and catalog progress. Cloud authentication, credit, model or rate-limit failures are surfaced safely; manual corrections remain available. No further implementation blocker remains. Runtime pin changes are not needed for this cloud deployment.
+
+## Published and verified
+
+All four canonical main branches were fast-forwarded and pushed. Application deployment is healthy with `aiProvider=openrouter`; Ollama is stopped and existing volumes retained. All GitHub checks passed:
+
+| Repository | Implementation | Check |
+| --- | --- | --- |
+| backend | [871e204](https://github.com/ai-hackathon-bp/backend/commit/871e204e1ba6335df0116f8f8079003004247561) | [88 tests / build](https://github.com/ai-hackathon-bp/backend/actions/runs/47518019495) |
+| frontend | [fb39bf9](https://github.com/ai-hackathon-bp/frontend/commit/fb39bf9b30f85538119d54d01c4aeb039360918f) | [13 tests / build](https://github.com/ai-hackathon-bp/frontend/actions/runs/47518022104) |
+| database | [14bd969](https://github.com/ai-hackathon-bp/database/commit/14bd969ab80b61c7c30c1ff99b0f0687a5ff660d) | [4 full-stack browser tests](https://github.com/ai-hackathon-bp/database/actions/runs/47518025590) |
+| ai-runtime | [dab759f](https://github.com/ai-hackathon-bp/ai-runtime/commit/dab759fc184ff0a7147f2000dfc1b3063974d513) | [CPU/NVIDIA configuration](https://github.com/ai-hackathon-bp/ai-runtime/actions/runs/47518061889) |
+
+Final cloud browser smoke also passed with Ollama stopped: recognition, confirmed learning, deduplication and visible receipt/settings/account processing notices. Test users were deleted. No further work is required for this provider switch. Final handoff-only commits do not change the tested implementation.
