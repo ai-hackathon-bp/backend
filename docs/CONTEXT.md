@@ -12,3 +12,5 @@ Final local-ai-01 state: implemented, published to main, deployed and verified o
 
 
 2026-12-05 full-catalog-ai-02: complete/resumable public catalog traversal, coverage reconciliation and owner-context local AI are implemented on `codex/full-catalog-ai-02`. Read the task and handoff before continuing. Backend owns immutable V8–V14 migrations, source frontiers and AI matching; database owns daily/startup orchestration; frontend owns coverage UI and real-inference smoke. Runtime/model pins are unchanged. Existing worktrees under baskettwin-live belong to the previous task; current task worktrees are baskettwin-complete.
+
+Published full-catalog-ai-02 implementation: backend bf026bb, frontend c7a74c5, database c994534, ai-runtime 83a9458. All GitHub checks passed. At wrap-up (12:42 Budapest), five product catalogs are complete; Auchan continues in the background (17,000 products, no failures). Full evidence and next operational check: `handoffs/2026-12-05-full-catalog-ai-02.md`.

@@ -32,4 +32,37 @@ No secrets, model weights, downloaded catalogs or generated screenshots belong i
 
 ## Next owner
 
-The integrator publishes all four repository changes, then watches backend/frontend/integration CI. For collection diagnosis, inspect exact failed/pending URLs in the durable frontier and source totals before changing parsers; preserve completed pages. Do not treat a running first full pass as complete. Runtime pins remain unchanged.
+Implementation is published and all four repository checks passed (links below). For collection diagnosis, inspect exact failed/pending URLs in the durable frontier and source totals before changing parsers; preserve completed pages. Do not treat a running first full pass as complete. Runtime pins remain unchanged.
+
+## Published implementation and CI
+
+All four canonical `main` branches were fast-forwarded and pushed without rewriting history:
+
+| Repository | Implementation commit | Verification |
+| --- | --- | --- |
+| backend | [bf026bb](https://github.com/ai-hackathon-bp/backend/commit/bf026bb959bcdee6bc5ec5573cbdb033bfc25810) | [81 tests / build passed](https://github.com/ai-hackathon-bp/backend/actions/runs/47513425379) |
+| frontend | [c7a74c5](https://github.com/ai-hackathon-bp/frontend/commit/c7a74c51eeda9cf6d24085a8dbb9bea6ecc42b6f) | [13 tests / build passed](https://github.com/ai-hackathon-bp/frontend/actions/runs/47513433679) |
+| database | [c994534](https://github.com/ai-hackathon-bp/database/commit/c9945346a39d4beab5d3e3bbbbe385bb5dd46760) | [4 full-stack Playwright tests passed](https://github.com/ai-hackathon-bp/database/actions/runs/47513447350) |
+| ai-runtime | [83a9458](https://github.com/ai-hackathon-bp/ai-runtime/commit/83a9458c301354488e29ef2e68155cadceaaf821) | [CPU/NVIDIA Compose validation passed](https://github.com/ai-hackathon-bp/ai-runtime/actions/runs/47513574748) |
+
+The runtime check was explicitly dispatched on the published commit. Database integration CI built fresh sibling main checkouts in an isolated GitHub runner with mock AI; the separate local smoke tests above used actual Ollama and live retail data. Shell syntax and Python refresh-client compilation passed. Final handoff-only commits do not change the tested implementation.
+
+Collection checkpoint at 12:21 Budapest: **Coop COMPLETE**, 14,291 distinct catalogued products, all 17,384 discovered pages processed, zero failed/unavailable pages. Its per-category identity totals reconciled. Auchan is the sole running full catalog; all other source states are unchanged.
+
+## Final wrap-up — 2026-12-05 12:42 Budapest
+
+The user requested finishing the chat now. Implementation, publication, local tests and all GitHub checks are complete. **Auchan's first full collection remains RUNNING in the deployed backend**; it is not claimed complete. The background collector continues without this chat and the daily schedule remains enabled. No container or collection job was stopped.
+
+| Source | Current status | Catalogued products | Failed pages |
+| --- | --- | ---: | ---: |
+| auchan | RUNNING | 17,000 | 0 |
+| coop-online | COMPLETE | 14,291 | 0 |
+| groby | COMPLETE | 7,467 | 0 |
+| gvh | COMPLETE | 16,201 | 0 |
+| lidl | COMPLETE | 799 | 0 |
+| penny | COMPLETE | 925 | 0 |
+| spar | COMPLETE | 0 | 0 |
+
+There are **56,683 active source-linked catalog records**, **1,832 shops**, and **66,562 source listings** at this checkpoint. Records from different retailers can describe the same physical product. SPAR COMPLETE means leaflet-link discovery only. Lidl has one unavailable source product (HTTP 404), separately counted from failures. Auchan's API reports 26,826 products; pending API/sitemap pages will continue from the durable frontier. Restricted/direct sources remain documented in LIVE_DATA.md.
+
+Actual three-user Ollama matching was already verified with the populated real catalog; no additional rerun against a finished Auchan catalog is claimed. Final documentation commits only record these results; tested application code is unchanged. Read current `/dev` state before assuming collection completion. The next optional operational action is to inspect Auchan's final coverage result; no implementation or CI blocker remains.
