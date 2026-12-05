@@ -19,13 +19,27 @@ public final class ProductNormalizer {
   }
 
   public static String category(String s) {
-    String n = normalize(s);
+    String n = searchText(s);
     String[][] aliases = {
       {"cola", "cola", "kola", "pepsi", "coca"},
       {"yogurt", "yogurt", "joghurt", "kefir", "turo"},
       {"cheese", "cheese", "sajt", "trappista"},
+      {"candy", "szaloncukor", "christmas candy"},
       {"chocolate", "csokolade", "chocolate", "tejcsokolade"},
       {"frankfurter", "virsli", "frankfurter", "frankfurters", "wiener", "fustli"},
+      {
+        "cold-cuts",
+        "felvagott",
+        "cold cuts",
+        "deli meat",
+        "sonka",
+        "ham",
+        "parizsi",
+        "mortadella",
+        "szalami",
+        "salami",
+        "téliszalámi"
+      },
       {"plant-drink", "mandulaital", "zabital", "szojaital", "almond drink", "oat drink"},
       {"cream", "tejszin", "cream", "tejfol"},
       {"milk", "milk", "tej"},
@@ -40,6 +54,16 @@ public final class ProductNormalizer {
       for (int i = 1; i < a.length; i++)
         if (Pattern.compile("\\b" + Pattern.quote(a[i]) + "\\b").matcher(n).find()) return a[0];
     return "other";
+  }
+
+  /** Search spelling only; identity normalization remains stable. */
+  public static String searchText(String s) {
+    return normalize(s)
+        .replaceAll("\\b(fel)?kemenysajt\\b", "$1kemeny sajt")
+        .replaceAll("\\btombsajt\\b", "tomb sajt")
+        .replaceAll("\\b(csirkemell|pulykamell|pulyka|gep)sonka\\b", "$1 sonka")
+        .replaceAll("\\b(baromfi|sertes|pulyka)parizsi\\b", "$1 parizsi")
+        .replaceAll("\\bteliszalami\\b", "teli szalami");
   }
 
   public static String dietaryTags(String name) {

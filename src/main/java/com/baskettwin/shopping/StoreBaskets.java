@@ -14,6 +14,8 @@ public class StoreBaskets {
   private final Db db;
   private final PriceEstimator prices;
   private final SubstitutionSemantics semantics;
+  @org.springframework.beans.factory.annotation.Autowired private IntentProductSearch intentSearch;
+  @org.springframework.beans.factory.annotation.Autowired private PlanningPriceModel planning;
 
   @org.springframework.beans.factory.annotation.Value("${app.live.catalog:false}")
   private boolean live;
@@ -90,6 +92,12 @@ public class StoreBaskets {
     var combined = new LinkedHashMap<Long, Map<String, Object>>();
     products.forEach(p -> combined.put(Db.id(p, "id"), p));
     local.forEach(p -> combined.putIfAbsent(Db.id(p, "id"), p));
+    for (var item : items) {
+      intentSearch
+          .search(
+              Db.str(item, "rawText") + " " + Db.str(item, "intent"), Db.str(item, "categoryId"))
+          .forEach(p -> combined.putIfAbsent(Db.id(p, "id"), p));
+    }
     products = new ArrayList<>(combined.values());
     var byId = new LinkedHashMap<Long, Map<String, Object>>();
     products.forEach(p -> byId.put(Db.id(p, "id"), p));
@@ -161,7 +169,15 @@ public class StoreBaskets {
                   Comparator.comparingInt(
                           (Map<String, Object> p) ->
                               SubstitutionRules.match(item, preferred, p, "").score())
-                      .reversed())
+                      .reversed()
+                      .thenComparing(
+                          Comparator.<Map<String, Object>>comparingDouble(
+                                  p ->
+                                      ProductIntent.relevance(
+                                          Db.str(item, "rawText"),
+                                          Db.str(p, "name"),
+                                          Db.str(p, "categoryId")))
+                              .reversed()))
               .limit(12)
               .toList());
     }
@@ -246,6 +262,14 @@ public class StoreBaskets {
       candidates.sort(
           Comparator.comparingInt((Candidate p) -> p.match().score())
               .reversed()
+              .thenComparing(
+                  Comparator.<Candidate>comparingDouble(
+                          p ->
+                              ProductIntent.relevance(
+                                  Db.str(item, "rawText"),
+                                  Db.str(p.product(), "name"),
+                                  Db.str(p.product(), "categoryId")))
+                      .reversed())
               .thenComparingLong(p -> Db.id(p.product(), "id")));
       // A bounded intent candidate set is shared by every shop.
       var shortlisted = new LinkedHashMap<Long, Candidate>();
@@ -273,9 +297,17 @@ public class StoreBaskets {
     }
     if (pairs.stream().map(SubstitutionSemantics.Pair::key).distinct().count() > 48 && fetch)
       warnings.add(
-          "Semantic review is bounded to 48 unique alternatives per refresh. Unreviewed ambiguous"
-              + " products remain excluded.");
+          "Some alternatives still need checking. Only compatible, reviewed suggestions are"
+              + " shown.");
     var semantic = new HashMap<String, SubstitutionSemantics.Decision>();
+    // Interleave intentions before the shared semantic budget: every item gets a turn.
+    var pairGroups = new LinkedHashMap<Long, List<SubstitutionSemantics.Pair>>();
+    for (var pair : pairs)
+      pairGroups.computeIfAbsent(Db.id(pair.item(), "id"), k -> new ArrayList<>()).add(pair);
+    pairs.clear();
+    for (int position = 0; position < 256; position++)
+      for (var group : pairGroups.values())
+        if (position < group.size()) pairs.add(group.get(position));
     try {
       semantic.putAll(semantics.evaluate(user, twin, catalog, pairs, fetch));
     } catch (RuntimeException e) {
@@ -285,6 +317,7 @@ public class StoreBaskets {
       semantic.putAll(semantics.evaluate(user, twin, catalog, pairs, false));
     }
     Instant now = Instant.now();
+    var planningContext = planning.load(pool.byId().keySet());
     var baskets = new ArrayList<Map<String, Object>>();
     var observationsByProduct = new HashMap<Long, List<Map<String, Object>>>();
     pool.observations()
@@ -367,8 +400,21 @@ public class StoreBaskets {
                     pool.byId(),
                     now);
           }
+          PlanningPriceModel.Result modeled = null;
+          if (quote == null) {
+            modeled = planning.estimate(p, store, planningContext, now);
+            if (modeled != null) quote = modeled.quote();
+          }
           if (quote == null) continue;
           var option = new LinkedHashMap<String, Object>();
+          option.put(
+              "assortmentUnconfirmed",
+              modeled != null && !PriceEstimator.validListing(presence, now));
+          option.put("planningEstimate", modeled != null);
+          option.put("depositUnconfirmed", modeled != null && modeled.depositUnconfirmed());
+          option.put(
+              "referenceOfferKeys", modeled == null ? List.of() : modeled.referenceOfferKeys());
+          option.put("chainPriceFactor", modeled == null ? null : modeled.chainFactor());
           var packages =
               BasketCalculator.quantityMultiplier(
                   Db.money(item, "quantity"),
@@ -444,6 +490,7 @@ public class StoreBaskets {
         }
         alternatives.sort(
             Comparator.<Map<String, Object>, Boolean>comparing(o -> !Db.bool(o, "accepted"))
+                .thenComparing(o -> Db.bool(o, "planningEstimate"))
                 .thenComparing(
                     Comparator.comparingInt(
                             (Map<String, Object> o) ->
@@ -574,6 +621,11 @@ public class StoreBaskets {
     b.put("estimatedPriceItems", estimated);
     b.put("verifiedPriceItems", verified);
     b.put("missingItems", missing);
+    long planningCount = lines.stream().filter(l -> Db.bool(l, "planningEstimate")).count();
+    long assumedCount = lines.stream().filter(l -> Db.bool(l, "assortmentUnconfirmed")).count();
+    b.put("planningEstimateItems", planningCount);
+    b.put("assortmentUnconfirmedItems", assumedCount);
+    b.put("depositUnconfirmed", lines.stream().anyMatch(l -> Db.bool(l, "depositUnconfirmed")));
     b.put("verifiedSubtotal", v);
     b.put("estimatedSubtotal", e);
     b.put("projectedTotal", missing == 0 ? v.add(e) : null);
@@ -604,7 +656,10 @@ public class StoreBaskets {
         "stockCertainty",
         red > 0
             ? "Reliable evidence of unavailable required product"
-            : "Listing evidence does not guarantee current shelf stock.");
+            : assumedCount > 0
+                ? "Planning suggestions include products whose availability at this shop is"
+                    + " unconfirmed."
+                : "Listing evidence does not guarantee current shelf stock.");
     b.put(
         "priceFreshness",
         estimated > 0

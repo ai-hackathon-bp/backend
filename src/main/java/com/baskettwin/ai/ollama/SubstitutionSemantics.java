@@ -38,7 +38,7 @@ public class SubstitutionSemantics {
       String global) {
     try {
       return LiveCatalog.hash(
-          "soft-reference-v2:"
+          "intent-relevance-v3:"
               + owner
               + ":"
               + twin

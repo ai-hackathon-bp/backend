@@ -64,7 +64,9 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
   public static boolean eligible(Candidate c, MatchingInput in) {
     String request = ProductNormalizer.normalize(in.description() + " " + in.intent());
     boolean zero = request.matches(".*\\b(zero|cukormentes|sugar free)\\b.*");
-    return (!zero
+    return com.baskettwin.product.ProductIntent.compatible(
+            in.description() + " " + in.intent(), c.name(), c.category())
+        && (!zero
             || c.dietaryTags().contains("sugar-free")
             || ProductNormalizer.normalize(c.name())
                 .matches(".*\\b(zero|cukormentes|sugar free)\\b.*"))
@@ -88,6 +90,8 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
     return (Objects.equals(in.explicitProductId(), c.productId()) ? 100000 : 0)
         + (c.explicitPreference() ? 10000 : 0)
         + c.historyScore() * 10
+        + com.baskettwin.product.ProductIntent.relevance(
+            in.description() + " " + in.intent(), c.name(), c.category())
         + (ProductNormalizer.normalize(in.intent()).equals(ProductNormalizer.normalize(c.name()))
             ? 100
             : 0);

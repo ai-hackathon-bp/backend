@@ -45,6 +45,7 @@ management:
       show-details: never
 app:
   baskets:
+    planning-estimates: ${PLANNING_ESTIMATES_ENABLED:false}
     estimate-days: ${ESTIMATE_HISTORY_DAYS:30}
     estimate-min-evidence: ${ESTIMATE_MIN_EVIDENCE:2}
     same-store-min-evidence: ${ESTIMATE_SAME_STORE_MIN_EVIDENCE:1}

@@ -81,8 +81,23 @@ public class CatalogService {
       String unit,
       String brand,
       List<String> constraints) {
-    var input = new MatchingInput(intent, brand, constraints, List.of(), selected);
+    var input =
+        new MatchingInput(
+            intent,
+            brand,
+            constraints,
+            List.of(),
+            selected,
+            description,
+            quantity,
+            unit,
+            null,
+            List.of());
     var pool = pool(user, category, intent, selected, true);
+    var exactIdentifiers =
+        db.rows("SELECT product_id FROM product_identifiers WHERE value=?", intent).stream()
+            .map(r -> Db.id(r, "productId"))
+            .collect(java.util.stream.Collectors.toSet());
     var anchors =
         personalContext(user, category).stream()
             .filter(c -> !c.rejected() && (c.explicitPreference() || c.observationCount() > 0))
@@ -92,7 +107,14 @@ public class CatalogService {
             .filter(
                 c ->
                     (category.equals("other") || category.equals(c.category()))
-                        && com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input))
+                        && com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input)
+                        && (exactIdentifiers.contains(c.productId())
+                            || c.explicitPreference()
+                            || c.historyScore() > 0
+                            || Objects.equals(selected, c.productId())
+                            || ProductIntent.relevance(
+                                    description + " " + intent, c.name(), c.category())
+                                > 0))
             .sorted(
                 Comparator.<Candidate>comparingDouble(
                         c ->
@@ -269,7 +291,9 @@ public class CatalogService {
     if (Objects.equals(selected, c.productId())) return 1e9;
     String name = ProductNormalizer.normalize(c.name()),
         query = ProductNormalizer.normalize(description);
-    double score = c.explicitPreference() ? 10000 : c.historyScore() * 20;
+    double score =
+        (c.explicitPreference() ? 10000 : c.historyScore() * 20)
+            + ProductIntent.relevance(description, c.name(), c.category());
     for (String token : query.split(" "))
       if (token.length() > 2
           && !Set.of("piece", "requested", "milk", "bread", "cola").contains(token)) {

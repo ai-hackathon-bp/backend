@@ -25,6 +25,8 @@ public final class SubstitutionRules {
         name = ProductNormalizer.normalize(Db.str(p, "name"));
     String requested =
         ProductNormalizer.normalize(Db.str(item, "rawText") + " " + Db.str(item, "intent"));
+    if (!ProductIntent.compatible(requested, Db.str(p, "name"), Db.str(p, "categoryId")))
+      return null;
     if (!Db.bool(p, "packageKnown")
         || !Db.bool(p, "catalogActive")
         || p.get("mergedIntoProductId") != null) return null;
@@ -91,7 +93,9 @@ public final class SubstitutionRules {
     for (var type : explicitTypes)
       if (Arrays.stream(type).anyMatch(t -> word(requested, t))
           && Arrays.stream(type).noneMatch(t -> word(name, t))) return null;
-    boolean broadCategory = !Set.of("milk", "cola", "bread", "frankfurter").contains(category);
+    boolean broadCategory =
+        !Set.of("milk", "cola", "bread", "frankfurter").contains(category)
+            && !ProductIntent.broadRequest(Db.str(item, "rawText"));
     String explicitFat = fat(Db.str(item, "rawText"));
     if (!explicitFat.isEmpty() && !explicitFat.equals(fat(Db.str(p, "name")))) return null;
     if (requested.matches(".*\\b(zero|max|cukormentes|sugar free)\\b.*")
@@ -107,7 +111,7 @@ public final class SubstitutionRules {
           60,
           "RELAXED_PREFERENCE",
           "Compatible with the shopping intention; no preferred product",
-          true);
+          broadCategory);
     boolean sameBrand =
         ProductIdentity.knownBrand(Db.str(p, "brand"))
             && ProductNormalizer.normalize(Db.str(p, "brand"))
