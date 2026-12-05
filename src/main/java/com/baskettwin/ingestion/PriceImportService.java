@@ -36,35 +36,85 @@ public class PriceImportService {
    */
   public ImportResult reconcileSnapshot(
       String source, long product, List<Long> stores, List<Map<String, String>> rows) {
+    return reconcileSnapshot(source, product, stores, rows, Instant.now());
+  }
+
+  public ImportResult reconcileSnapshot(
+      String source,
+      long product,
+      List<Long> stores,
+      List<Map<String, String>> rows,
+      Instant snapshotStarted) {
     Db.require(!stores.isEmpty() && stores.size() <= 300, "Invalid snapshot shop bound");
+    Db.require(!snapshotStarted.isAfter(Instant.now().plusSeconds(60)), "Invalid snapshot time");
     return Objects.requireNonNull(
         tx.execute(
             status -> {
-              var result = importRows(source, rows, true);
+              // A product lock serializes overlapping shop snapshots, including empty responses.
+              db.one("SELECT id FROM products WHERE id=? FOR UPDATE", product);
+              var fresh = new ArrayList<Long>();
+              for (long shop : stores.stream().distinct().sorted().toList()) {
+                var previous =
+                    db.rows(
+                        "SELECT snapshot_started FROM shop_quote_snapshots WHERE source_id=? AND"
+                            + " product_id=? AND store_id=?",
+                        source,
+                        product,
+                        shop);
+                if (previous.isEmpty()
+                    || !((java.sql.Timestamp) previous.getFirst().get("snapshotStarted"))
+                        .toInstant()
+                        .isAfter(snapshotStarted)) fresh.add(shop);
+              }
+              if (fresh.isEmpty()) return new ImportResult(0, rows.size(), List.of());
+              var accepted =
+                  rows.stream()
+                      .filter(r -> fresh.contains(Long.parseLong(value(r, "storeId"))))
+                      .map(
+                          r -> {
+                            var copy = new HashMap<String, String>(r);
+                            copy.put("observedAt", snapshotStarted.toString());
+                            return (Map<String, String>) copy;
+                          })
+                      .toList();
+              Db.require(
+                  accepted.stream().allMatch(r -> Long.parseLong(value(r, "productId")) == product),
+                  "Snapshot product mismatch");
+              var result = importRows(source, accepted, true);
               if (!result.errors().isEmpty())
                 throw new IllegalStateException(
                     "Snapshot validation failed: " + result.errors().getFirst().message());
-              String storePlaceholders = String.join(",", Collections.nCopies(stores.size(), "?"));
               var args = new ArrayList<Object>();
               args.add(source);
               args.add(product);
-              args.addAll(stores);
+              args.addAll(fresh);
+              args.add(java.sql.Timestamp.from(snapshotStarted));
               String keep = "";
-              if (!rows.isEmpty()) {
+              if (!accepted.isEmpty()) {
                 keep =
                     " AND o.external_id NOT IN ("
-                        + String.join(",", Collections.nCopies(rows.size(), "?"))
+                        + String.join(",", Collections.nCopies(accepted.size(), "?"))
                         + ")";
-                rows.forEach(row -> args.add(row.get("externalId")));
+                accepted.forEach(row -> args.add(row.get("externalId")));
               }
               db.update(
                   "DELETE c FROM current_offers c JOIN price_observations o ON"
                       + " o.id=c.observation_id WHERE o.source_id=? AND o.product_id=? AND"
                       + " o.store_id IN ("
-                      + storePlaceholders
-                      + ") AND o.price_scope='PHYSICAL_STORE'"
+                      + String.join(",", Collections.nCopies(fresh.size(), "?"))
+                      + ") AND o.observed_at<=? AND o.price_scope='PHYSICAL_STORE'"
                       + keep,
                   args.toArray());
+              for (long shop : fresh)
+                db.update(
+                    "INSERT INTO"
+                        + " shop_quote_snapshots(source_id,product_id,store_id,snapshot_started)"
+                        + " VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE"
+                        + " snapshot_started=VALUES(snapshot_started)",
+                    source,
+                    product,
+                    shop,
+                    java.sql.Timestamp.from(snapshotStarted));
               return result;
             }));
   }

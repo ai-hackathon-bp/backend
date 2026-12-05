@@ -9,7 +9,7 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
   public ProductMatch match(MatchingInput in) {
     var allowed =
         in.candidates().stream()
-            .filter(c -> !c.rejected())
+            .filter(c -> eligible(c, in))
             .filter(
                 c ->
                     in.brandHint() == null
@@ -61,7 +61,14 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
             null));
   }
 
-  private boolean brandMatches(Candidate c, String hint) {
+  public static boolean eligible(Candidate c, MatchingInput in) {
+    return !c.rejected()
+        && (in.brandHint() == null || in.brandHint().isBlank() || brandMatches(c, in.brandHint()))
+        && in.dietaryConstraints().stream()
+            .allMatch(t -> Arrays.asList(c.dietaryTags().split(",")).contains(t));
+  }
+
+  private static boolean brandMatches(Candidate c, String hint) {
     String brand = ProductNormalizer.normalize(c.brand()),
         requested = ProductNormalizer.normalize(hint);
     if (brand.equals(requested)) return true;

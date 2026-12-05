@@ -41,7 +41,9 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
         "SHOP_SPECIFIC_PRICES",
         "DAILY",
         "BOUNDED_REGION",
-        "SAMPLE_REFRESH");
+        "SAMPLE_REFRESH",
+        "FULL_CATALOG",
+        "RESUMABLE");
   }
 
   public boolean enabled() {
@@ -52,9 +54,12 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
     return sync(false);
   }
 
+  @org.springframework.beans.factory.annotation.Autowired private FullCatalogCollector full;
+
   public int sync(boolean sample) {
     if (!enabled()) throw new IllegalStateException("GVH live source is disabled");
     config.validate();
+    if (!sample && full != null) return full.sync(id());
     var chains = new HashMap<String, String>();
     for (var c : http.json(BASE + "/api/chain-stores").path("chainStores"))
       chains.put(c.path("uuid").asText(), c.path("name").asText());
@@ -120,6 +125,7 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
                   + URLEncoder.encode(external, StandardCharsets.UTF_8)
                   + "/shop/"
                   + selectedParam;
+          Instant snapshotStarted = Instant.now();
           var quotes = http.json(url).path("shops");
           if (!quotes.isArray()) throw new IllegalStateException("GVH shop-price schema changed");
           validateQuotes(quotes, selected);
@@ -179,7 +185,11 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
           }
           var result =
               importer.reconcileSnapshot(
-                  id(), product, selected.stream().map(storeIds::get).toList(), rows);
+                  id(),
+                  product,
+                  selected.stream().map(storeIds::get).toList(),
+                  rows,
+                  snapshotStarted);
           if (!result.errors().isEmpty())
             throw new IllegalStateException(
                 "GVH rows failed validation: " + result.errors().getFirst().message());
@@ -193,7 +203,7 @@ public class GVHArfigyeloAdapter implements PriceSourceAdapter {
     return imported;
   }
 
-  private static void validateQuotes(JsonNode quotes, List<String> selected) {
+  public static void validateQuotes(JsonNode quotes, List<String> selected) {
     var seen = new HashSet<String>();
     for (var shop : quotes) {
       var identifier = shop.path("shopUuid");

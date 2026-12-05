@@ -11,11 +11,17 @@ import java.time.Instant;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ComparisonService {
   private final Db db;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.baskettwin.ingestion.live.ShopQuoteRefresh quoteRefresh;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.transaction.support.TransactionTemplate tx;
+
   private final ShoppingService shopping;
   private final StoreService stores;
   private final ShoppingRecommendationProvider recommendation;
@@ -43,7 +49,6 @@ public class ComparisonService {
     }
   }
 
-  @Transactional
   public Map<String, Object> create(long user, long list, double lat, double lon, double radius) {
     var l = shopping.get(user, list);
     Db.require("RESOLVED".equals(l.get("status")), "Resolve products before comparing");
@@ -57,7 +62,7 @@ public class ComparisonService {
             lat,
             lon,
             radius);
-    return get(user, id);
+    return refresh(user, id);
   }
 
   @SuppressWarnings("unchecked")
@@ -102,8 +107,15 @@ public class ComparisonService {
         if (item.get("productId") != null) {
           matched++;
           if ("PURCHASE_HISTORY".equals(item.get("matchType"))
-              || "EXPLICIT".equals(item.get("matchType"))) personal++;
+              || "EXPLICIT".equals(item.get("matchType"))
+              || "LOCAL_AI_PERSONALIZED".equals(item.get("matchType"))) personal++;
           var p = (Map<String, Object>) item.get("product");
+          if (p.containsKey("packageKnown") && !Db.bool(p, "packageKnown")) {
+            line.put("priceStatus", "UNKNOWN_PACKAGE");
+            lines.add(line);
+            uncertain++;
+            continue;
+          }
           BigDecimal packages;
           try {
             packages =
@@ -288,6 +300,28 @@ public class ComparisonService {
     return c;
   }
 
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> refresh(long user, long id) {
+    var c = db.one("SELECT * FROM shopping_comparisons WHERE id=? AND user_id=?", id, user);
+    var list = shopping.get(user, Db.id(c, "listId"));
+    var items = (List<Map<String, Object>>) list.get("items");
+    var nearby =
+        stores.nearby(
+            ((Number) c.get("latitude")).doubleValue(),
+            ((Number) c.get("longitude")).doubleValue(),
+            ((Number) c.get("radiusKm")).doubleValue());
+    var warnings =
+        quoteRefresh.refresh(
+            items.stream()
+                .filter(i -> i.get("productId") != null)
+                .map(i -> Db.id(i, "productId"))
+                .toList(),
+            nearby.stream().map(store -> Db.id(store, "id")).toList());
+    var result = get(user, id);
+    result.put("quoteWarnings", warnings);
+    return result;
+  }
+
   private Offer offer(Map<String, Object> o) {
     return new Offer(
         Db.money(o, "amount"),
@@ -302,7 +336,6 @@ public class ComparisonService {
         Db.bool(o, "synthetic") || "VERIFIED".equals(o.get("quality")));
   }
 
-  @Transactional
   public Map<String, Object> recalculate(long user, long comparison, long item, long product) {
     var c = db.one("SELECT * FROM shopping_comparisons WHERE id=? AND user_id=?", comparison, user);
     long list = Db.id(c, "listId");
@@ -311,11 +344,16 @@ public class ComparisonService {
         "SELECT product_id FROM shopping_item_candidates WHERE item_id=? AND product_id=?",
         item,
         product);
-    db.update(
-        "UPDATE shopping_list_items SET product_id=?,explicit_choice=true WHERE id=?",
-        product,
-        item);
+    tx.executeWithoutResult(
+        status -> {
+          db.update(
+              "UPDATE shopping_list_items SET product_id=?,explicit_choice=true WHERE id=?",
+              product,
+              item);
+          db.update(
+              "UPDATE shopping_lists SET version=version+1 WHERE id=? AND user_id=?", list, user);
+        });
     shopping.resolve(user, list);
-    return get(user, comparison);
+    return refresh(user, comparison);
   }
 }

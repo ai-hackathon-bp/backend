@@ -23,6 +23,7 @@ public class RetailHttp {
           "auchan.hu",
           "www.cooponline.hu",
           "www.groby.hu",
+          "api.groby.hu",
           "www.spar.hu");
   private final HttpClient client =
       HttpClient.newBuilder()
@@ -31,8 +32,8 @@ public class RetailHttp {
           .build();
   private final ObjectMapper json;
   private final String agent;
-  private final Map<String, Long> next = new HashMap<>();
-  private final Map<String, Rules> robots = new HashMap<>();
+  private final Map<String, Long> next = new java.util.concurrent.ConcurrentHashMap<>();
+  private final Map<String, Rules> robots = new java.util.concurrent.ConcurrentHashMap<>();
   private final java.util.concurrent.ScheduledExecutorService deadlines =
       java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
           r -> {
@@ -56,7 +57,82 @@ public class RetailHttp {
     }
   }
 
-  public synchronized String text(String url) {
+  // The webshop's documented-in-client anonymous grant; no customer account or cookies.
+  private String auchanGuestToken;
+  private Instant auchanGuestExpires = Instant.EPOCH;
+
+  public synchronized JsonNode auchanProducts(int page) {
+    if (auchanGuestToken == null || Instant.now().isAfter(auchanGuestExpires)) {
+      var guest = postJson("https://auchan.hu/fe-api/get-token", Map.of("grant_type", "anonymous"));
+      if (!guest.path("access_token").isTextual() || guest.path("access_token").asText().isBlank())
+        throw new IllegalStateException("Auchan anonymous guest session unavailable");
+      auchanGuestToken =
+          guest.path("token_type").asText("Bearer") + " " + guest.path("access_token").asText();
+      auchanGuestExpires =
+          Instant.now().plusSeconds(Math.max(1, guest.path("expires_in").asLong(300) - 30));
+    }
+    return json("https://auchan.hu/api/v2/products?itemsPerPage=100&page=" + page);
+  }
+
+  private final Map<String, java.util.concurrent.locks.ReentrantLock> locks =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private final ThreadLocal<Integer> redirects = ThreadLocal.withInitial(() -> 0);
+  private final ThreadLocal<Long> interactiveDeadline = new ThreadLocal<>();
+
+  public JsonNode interactiveJson(String url, long deadlineNanos) {
+    interactiveDeadline.set(deadlineNanos);
+    try {
+      return json(url);
+    } finally {
+      interactiveDeadline.remove();
+    }
+  }
+
+  private long remainingMillis() {
+    return interactiveDeadline.get() == null
+        ? 30000
+        : Math.max(1, (interactiveDeadline.get() - System.nanoTime()) / 1000000);
+  }
+
+  public String text(String url) {
+    return request(url, null);
+  }
+
+  public JsonNode postJson(String url, Object body) {
+    try {
+      return json.readTree(request(url, json.writeValueAsString(body)));
+    } catch (IOException ex) {
+      throw new IllegalStateException("Invalid public API response");
+    }
+  }
+
+  private String request(String url, String body) {
+    URI checked = URI.create(url);
+    var lock =
+        locks.computeIfAbsent(
+            Objects.toString(checked.getHost(), ""),
+            key -> new java.util.concurrent.locks.ReentrantLock(true));
+    try {
+      if (interactiveDeadline.get() == null) lock.lockInterruptibly();
+      else if (!lock.tryLock(remainingMillis(), java.util.concurrent.TimeUnit.MILLISECONDS))
+        throw new TransientFailure("Quote refresh deadline reached");
+      try {
+        for (int attempt = 0; ; attempt++)
+          try {
+            return locked(url, body);
+          } catch (TransientFailure ex) {
+            if (attempt >= 2 || interactiveDeadline.get() != null) throw ex;
+          }
+      } finally {
+        lock.unlock();
+      }
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new TransientFailure("Source request interrupted");
+    }
+  }
+
+  private String locked(String url, String body) {
     URI uri = URI.create(url);
     if (!"https".equals(uri.getScheme())
         || !HOSTS.contains(uri.getHost())
@@ -73,12 +149,18 @@ public class RetailHttp {
         rules.text(),
         uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery())))
       throw new IllegalStateException("Source robots policy excludes this path");
-    return fetch(uri, false);
+    return fetch(uri, false, body);
   }
 
   private String fetch(URI uri, boolean robotsFile) {
+    return fetch(uri, robotsFile, null);
+  }
+
+  private String fetch(URI uri, boolean robotsFile, String payload) {
     long wait = next.getOrDefault(uri.getHost(), 0L) - System.currentTimeMillis();
-    if (wait > 15000) throw new IllegalStateException("Source cooldown active; retry later");
+
+    if (interactiveDeadline.get() != null && wait + 500 >= remainingMillis())
+      throw new TransientFailure("Quote refresh deferred during source cooldown");
     if (wait > 0)
       try {
         Thread.sleep(wait);
@@ -88,12 +170,26 @@ public class RetailHttp {
       }
     next.put(uri.getHost(), System.currentTimeMillis() + 1000);
     try {
+      var builder = HttpRequest.newBuilder(uri);
+      if (uri.getHost().equals("auchan.hu")) {
+        builder
+            .header("Accept-Language", "hu")
+            .header("Origin", "https://auchan.hu")
+            .header("Referer", "https://auchan.hu/");
+        if (uri.getPath().equals("/api/v2/products") && auchanGuestToken != null)
+          builder.header("Authorization", auchanGuestToken);
+      }
       var request =
-          HttpRequest.newBuilder(uri)
-              .timeout(Duration.ofSeconds(30))
+          builder
+              .timeout(Duration.ofMillis(Math.min(30000, remainingMillis())))
               .header("User-Agent", agent)
               .header("Accept", "application/json,text/html,text/plain;q=0.9")
-              .GET()
+              .method(
+                  payload == null ? "GET" : "POST",
+                  payload == null
+                      ? HttpRequest.BodyPublishers.noBody()
+                      : HttpRequest.BodyPublishers.ofString(payload))
+              .header("Content-Type", "application/json")
               .build();
       var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
       try (var body = response.body()) {
@@ -107,11 +203,22 @@ public class RetailHttp {
                   } catch (IOException ignored) {
                   }
                 },
-                30,
-                java.util.concurrent.TimeUnit.SECONDS);
+                Math.min(30000, remainingMillis()),
+                java.util.concurrent.TimeUnit.MILLISECONDS);
         try {
           int status = response.statusCode();
           if (robotsFile && status == 404) return "";
+          if (payload == null && Set.of(301, 302, 307, 308).contains(status)) {
+            String target =
+                uri.resolve(response.headers().firstValue("Location").orElseThrow()).toString();
+            if (redirects.get() >= 4) throw new IllegalStateException("Source redirect loop");
+            redirects.set(redirects.get() + 1);
+            try {
+              return text(target);
+            } finally {
+              redirects.set(redirects.get() - 1);
+            }
+          }
           if (status != 200) {
             if (status == 429 || status >= 500)
               next.put(
@@ -122,24 +229,52 @@ public class RetailHttp {
                           SourceHttp.retryAfter(
                               response.headers().firstValue("Retry-After").orElse(null),
                               Instant.now())));
+            if (status == 404 || status == 410) throw new MissingResource(status);
+            if (status == 429 || status == 408 || status >= 500)
+              throw new TransientFailure(
+                  "Source temporarily unavailable (HTTP " + status + "); retry later");
             throw new IllegalStateException(
                 "Source returned HTTP " + status + "; no access restrictions bypassed");
           }
-          byte[] bytes = body.readNBytes(8 * 1024 * 1024 + 1);
+          int maxBytes =
+              (uri.getPath().endsWith(".xml") || uri.getPath().endsWith(".xml.gz"))
+                  ? 32 * 1024 * 1024
+                  : 8 * 1024 * 1024;
+          byte[] bytes = body.readNBytes(maxBytes + 1);
           if (expired.get())
             throw new IllegalStateException("Source response body deadline exceeded");
-          if (bytes.length > 8 * 1024 * 1024)
-            throw new IllegalStateException("Source response exceeds 8 MB limit");
+          if (bytes.length > maxBytes)
+            throw new IllegalStateException("Source response exceeds bounded document size");
+          if (bytes.length > 1 && bytes[0] == (byte) 0x1f && bytes[1] == (byte) 0x8b) {
+            try (var gzip = new java.util.zip.GZIPInputStream(new ByteArrayInputStream(bytes))) {
+              bytes = gzip.readNBytes(32 * 1024 * 1024 + 1);
+              if (bytes.length > 32 * 1024 * 1024)
+                throw new IllegalStateException("Expanded sitemap exceeds 32 MB");
+            }
+          }
           return new String(bytes, StandardCharsets.UTF_8);
         } finally {
           deadline.cancel(false);
         }
       }
     } catch (IOException e) {
-      throw new IllegalStateException("Source network failure; last good data retained");
+      next.put(uri.getHost(), System.currentTimeMillis() + 10000);
+      throw new TransientFailure("Source network failure; last good data retained");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("Refresh cancelled");
+    }
+  }
+
+  public static class TransientFailure extends IllegalStateException {
+    public TransientFailure(String message) {
+      super(message);
+    }
+  }
+
+  public static class MissingResource extends IllegalStateException {
+    public MissingResource(int status) {
+      super("Source product no longer available (HTTP " + status + ")");
     }
   }
 

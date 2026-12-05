@@ -9,3 +9,6 @@
 Final local-ai-01 state: implemented, published to main, deployed and verified on Windows NVIDIA. See docs/handoffs/2026-12-05-local-ai-01-0729.md for exact commits, tests, timings, startup, limitations and next owner.
 
 2026-12-05 live-data-01: real GVH shop/catalog/price ingestion, official retailer listings and leaflet discovery, daily refresh and admin developer tools, plus clipboard image upload. Read [the handoff](handoffs/2026-12-05-live-data-01.md) and database/docs/LIVE_DATA.md. Four upstream repositories were pulled; ai-runtime needs no changes.
+
+
+2026-12-05 full-catalog-ai-02: complete/resumable public catalog traversal, coverage reconciliation and owner-context local AI are implemented on `codex/full-catalog-ai-02`. Read the task and handoff before continuing. Backend owns immutable V8–V14 migrations, source frontiers and AI matching; database owns daily/startup orchestration; frontend owns coverage UI and real-inference smoke. Runtime/model pins are unchanged. Existing worktrees under baskettwin-live belong to the previous task; current task worktrees are baskettwin-complete.

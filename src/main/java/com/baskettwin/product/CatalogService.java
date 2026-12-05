@@ -29,35 +29,96 @@ public class CatalogService {
     return db.rows(
         PRODUCTS
             + " WHERE "
-            + (live ? "p.synthetic=false AND " : "")
-            + " (p.name LIKE ? OR p.category_id=? OR p.id IN (SELECT product_id FROM"
-            + " product_aliases WHERE alias LIKE ?)) ORDER BY p.id LIMIT 50 OFFSET ?",
+            + (live ? "p.synthetic=false AND p.catalog_active=true AND " : "")
+            + " (p.name LIKE ? OR (?<>'other' AND p.category_id=?) OR p.id IN (SELECT product_id"
+            + " FROM product_aliases WHERE alias LIKE ?)) ORDER BY p.id LIMIT 50 OFFSET ?",
         "%" + query + "%",
+        ProductNormalizer.category(query),
         ProductNormalizer.category(query),
         "%" + query + "%",
         page * 50);
   }
 
   public List<Candidate> candidates(long user, String category, String intent) {
+    return candidates(user, category, intent, intent, null, java.math.BigDecimal.ONE, "PIECE");
+  }
+
+  public List<Candidate> candidates(
+      long user,
+      String category,
+      String intent,
+      String description,
+      Long selected,
+      java.math.BigDecimal quantity,
+      String unit) {
+    return candidates(
+        user, category, intent, description, selected, quantity, unit, null, List.of());
+  }
+
+  public List<Candidate> candidates(
+      long user,
+      String category,
+      String intent,
+      String description,
+      Long selected,
+      java.math.BigDecimal quantity,
+      String unit,
+      String brand,
+      List<String> constraints) {
+    var input = new MatchingInput(intent, brand, constraints, List.of(), selected);
+    var pool = pool(user, category, intent, selected);
+    var anchors =
+        pool.stream()
+            .filter(c -> !c.rejected() && (c.explicitPreference() || c.observationCount() > 0))
+            .toList();
+    return pool.stream()
+        .filter(c -> com.baskettwin.ai.rules.CatalogMatchingRules.eligible(c, input))
+        .sorted(
+            Comparator.<Candidate>comparingDouble(
+                    c ->
+                        retrievalScore(c, description, quantity, unit, selected)
+                            + contextSimilarity(c, anchors))
+                .reversed()
+                .thenComparingLong(Candidate::productId))
+        .limit(40)
+        .toList();
+  }
+
+  public List<Candidate> personalContext(long user, String category) {
+    return pool(user, category, "", null).stream()
+        .filter(c -> !c.rejected() && (c.explicitPreference() || c.observationCount() > 0))
+        .sorted(
+            Comparator.<Candidate>comparingDouble(
+                    c -> c.explicitPreference() ? 1e9 : c.historyScore())
+                .reversed())
+        .limit(8)
+        .toList();
+  }
+
+  private List<Candidate> pool(long user, String category, String intent, Long selected) {
     var exact =
         db.rows(
             "SELECT product_id FROM product_identifiers i JOIN products p ON p.id=i.product_id"
                 + " WHERE value=?"
-                + (live ? " AND p.synthetic=false" : ""),
+                + (live ? " AND p.synthetic=false AND p.catalog_active=true" : ""),
             intent);
     var products =
         exact.isEmpty()
             ? db.rows(
                 PRODUCTS
                     + " WHERE "
-                    + (live ? "p.synthetic=false AND " : "")
-                    + " (p.category_id=? OR p.id IN (SELECT product_id FROM product_aliases"
-                    + " WHERE alias=?) OR p.id IN (SELECT product_id FROM user_intent_aliases WHERE"
-                    + " user_id=? AND intent=?)) ORDER BY p.id LIMIT 100",
+                    + (live ? "p.synthetic=false AND p.catalog_active=true AND " : "")
+                    + " (p.category_id=? OR p.id IN (SELECT product_id FROM product_aliases WHERE"
+                    + " alias=?) OR p.id IN (SELECT product_id FROM user_intent_aliases WHERE"
+                    + " user_id=? AND intent=? ) OR p.id=? OR p.id IN (SELECT product_id FROM"
+                    + " twin_preferences WHERE user_id=? AND category_id=?)) ORDER BY p.id",
                 category,
                 intent,
                 user,
-                intent)
+                intent,
+                selected == null ? -1 : selected,
+                user,
+                category)
             : List.of(product(Db.id(exact.getFirst(), "productId")));
     var preferences = db.rows("SELECT * FROM twin_preferences WHERE user_id=?", user);
     var rejected =
@@ -107,8 +168,71 @@ public class CatalogService {
                       .distinct()
                       .toList(),
                   prefs.stream().anyMatch(t -> "EXPLICIT".equals(t.get("source"))),
-                  rejected.contains(id));
+                  rejected.contains(id),
+                  !p.containsKey("packageKnown") || Db.bool(p, "packageKnown"));
             })
         .toList();
+  }
+
+  // Retrieval brings habitual brand/variant in other package sizes into the AI shortlist.
+  // This is a soft lexical score; current brand/dietary constraints were already enforced.
+  private static double contextSimilarity(Candidate candidate, List<Candidate> anchors) {
+    String name = ProductNormalizer.normalize(candidate.name());
+    double best = 0;
+    for (var anchor : anchors) {
+      String a = ProductNormalizer.normalize(anchor.name());
+      String brand =
+          anchor.brand().equals("Not specified by source")
+              ? a.split(" ")[0]
+              : ProductNormalizer.normalize(anchor.brand());
+      if (brand.length() < 3 || !(" " + name + " ").contains(" " + brand + " ")) continue;
+      double score =
+          anchor.explicitPreference() ? 5000 : Math.min(500, 80 + anchor.historyScore() * 5);
+      if (anchor.dietaryTags().equals(candidate.dietaryTags())) score += 20;
+      var terms = new HashSet<>(Arrays.asList(a.split(" ")));
+      terms.removeIf(t -> t.length() < 3 || t.matches(".*[0-9].*"));
+      for (String term : terms) if ((" " + name + " ").contains(" " + term + " ")) score += 2;
+      best = Math.max(best, score);
+    }
+    return best;
+  }
+
+  public static double retrievalScore(
+      Candidate c, String description, java.math.BigDecimal quantity, String unit, Long selected) {
+    if (Objects.equals(selected, c.productId())) return 1e9;
+    String name = ProductNormalizer.normalize(c.name()),
+        query = ProductNormalizer.normalize(description);
+    double score = c.explicitPreference() ? 10000 : c.historyScore() * 20;
+    for (String token : query.split(" "))
+      if (token.length() > 2
+          && !Set.of("piece", "requested", "milk", "bread", "cola").contains(token)) {
+        if ((" " + name + " ").contains(" " + token + " ")) score += 30;
+        else if (name.contains(token)) score += 10;
+      }
+    if (c.packageKnown()) {
+      double desired = quantity.doubleValue(),
+          actual = c.packageAmount().doubleValue() * c.multipack();
+      String a = c.packageUnit(), b = unit;
+      if (a.equals("G")) {
+        actual /= 1000;
+        a = "KG";
+      }
+      if (a.equals("ML")) {
+        actual /= 1000;
+        a = "L";
+      }
+      if (b.equals("G")) {
+        desired /= 1000;
+        b = "KG";
+      }
+      if (b.equals("ML")) {
+        desired /= 1000;
+        b = "L";
+      }
+      if (a.equals(b)) score += 20 / (1 + Math.abs(actual - desired));
+      if (b.equals("PIECE") && c.category().equals("milk") && a.equals("L"))
+        score += 20 / (1 + Math.abs(actual - 1));
+    }
+    return score;
   }
 }

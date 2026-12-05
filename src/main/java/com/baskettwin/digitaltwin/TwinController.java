@@ -79,6 +79,10 @@ public class TwinController {
           product.get("categoryId"),
           p.productId());
     }
+    db.update(
+        "UPDATE digital_twins SET version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE"
+            + " user_id=?",
+        u);
     return get();
   }
 

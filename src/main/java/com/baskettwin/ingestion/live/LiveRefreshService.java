@@ -21,6 +21,8 @@ public class LiveRefreshService {
   private final ObjectMapper json;
   private final Map<String, SourceAdapter> adapters = new LinkedHashMap<>();
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
+  private final ExecutorService sourceWorkers = Executors.newFixedThreadPool(7);
+  @org.springframework.beans.factory.annotation.Autowired private CatalogCrawl crawls;
   private final AtomicBoolean busy = new AtomicBoolean();
 
   public LiveRefreshService(
@@ -44,7 +46,7 @@ public class LiveRefreshService {
         "UPDATE live_refresh_jobs SET"
             + " status='INTERRUPTED',finished_at=CURRENT_TIMESTAMP(6),error_reason='Application"
             + " restarted; run again' WHERE status IN ('RUNNING','QUEUED')");
-    if (config.enabled && config.onStartup) start("all", false);
+    if (config.enabled && config.onStartup) start("all", false, true);
   }
 
   @Scheduled(cron = "${app.live.cron:0 15 6 * * *}", zone = "Europe/Budapest")
@@ -53,6 +55,10 @@ public class LiveRefreshService {
   }
 
   public Map<String, Object> start(String source, boolean sample) {
+    return start(source, sample, false);
+  }
+
+  private Map<String, Object> start(String source, boolean sample, boolean resumeStartup) {
     Db.require(config.enabled, "Live data refresh is disabled");
     config.validate();
     Db.require(source.equals("all") || adapters.containsKey(source), "Unknown live source");
@@ -69,42 +75,61 @@ public class LiveRefreshService {
       busy.set(false);
       throw e;
     }
-    worker.execute(() -> run(id, source, sample));
+    worker.execute(() -> run(id, source, sample, resumeStartup));
     return db.one("SELECT * FROM live_refresh_jobs WHERE id=?", id);
   }
 
-  private void run(long id, String selected, boolean sample) {
+  private void run(long id, String selected, boolean sample, boolean resumeStartup) {
     var result = new LinkedHashMap<String, Object>();
     int failed = 0, passed = 0;
     try {
       db.update("UPDATE live_refresh_jobs SET status='RUNNING' WHERE id=?", id);
+      var pending = new LinkedHashMap<String, Future<Map<String, Object>>>();
       for (var adapter : adapters.values()) {
         if (!adapter.enabled() || !selected.equals("all") && !adapter.id().equals(selected))
           continue;
-        try {
-          var run =
-              registry.run(
-                  adapter.id(),
-                  () ->
-                      adapter instanceof GVHArfigyeloAdapter g
-                          ? g.sync(sample)
-                          : ((RetailPageAdapter) adapter).sync(sample));
-          result.put(adapter.id(), run);
+        if (resumeStartup && crawls.completedToday(adapter.id())) {
+          result.put(adapter.id(), Map.of("status", "ALREADY_COMPLETE_TODAY"));
           passed++;
-        } catch (Exception e) {
-          result.put(
-              adapter.id(),
-              Map.of(
-                  "status",
-                  "FAILED",
-                  "message",
-                  LiveCatalog.cut(Objects.toString(e.getMessage(), "Source failed"), 900)));
-          failed++;
+          continue;
         }
-        db.update(
-            "UPDATE live_refresh_jobs SET result=? WHERE id=?",
-            json.writeValueAsString(result),
-            id);
+        pending.put(
+            adapter.id(),
+            sourceWorkers.submit(
+                () ->
+                    registry.run(
+                        adapter.id(),
+                        () ->
+                            adapter instanceof GVHArfigyeloAdapter g
+                                ? g.sync(sample)
+                                : ((RetailPageAdapter) adapter).sync(sample))));
+      }
+      while (!pending.isEmpty()) {
+        var iterator = pending.entrySet().iterator();
+        while (iterator.hasNext()) {
+          var entry = iterator.next();
+          if (!entry.getValue().isDone()) continue;
+          try {
+            result.put(entry.getKey(), entry.getValue().get());
+            passed++;
+          } catch (Exception ex) {
+            Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+            result.put(
+                entry.getKey(),
+                Map.of(
+                    "status",
+                    "FAILED",
+                    "message",
+                    LiveCatalog.cut(Objects.toString(cause.getMessage(), "Source failed"), 900)));
+            failed++;
+          }
+          iterator.remove();
+          db.update(
+              "UPDATE live_refresh_jobs SET result=? WHERE id=?",
+              json.writeValueAsString(result),
+              id);
+        }
+        if (!pending.isEmpty()) Thread.sleep(500);
       }
       String status = passed == 0 ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS";
       db.update(
@@ -127,6 +152,9 @@ public class LiveRefreshService {
   public Map<String, Object> state() {
     var state = new LinkedHashMap<String, Object>();
     state.put("busy", busy.get());
+    state.put("catalogCrawls", crawls.progress());
+    state.put(
+        "collectionMode", "complete public catalogs; durable pagination and sitemap traversal");
     state.put("enabled", config.enabled);
     state.put("catalogMode", config.catalog ? "live" : "demo");
     state.put(
@@ -150,12 +178,13 @@ public class LiveRefreshService {
     state.put(
         "counts",
         db.one(
-            "SELECT (SELECT COUNT(*) FROM products WHERE synthetic=false) products,(SELECT COUNT(*)"
-                + " FROM stores WHERE synthetic=false) stores,(SELECT COUNT(*) FROM"
-                + " price_observations WHERE synthetic=false) observations,(SELECT COUNT(*) FROM"
-                + " current_offers c JOIN price_observations p ON p.id=c.observation_id WHERE"
-                + " p.synthetic=false AND p.valid_until>CURRENT_TIMESTAMP(6)) currentOffers,(SELECT"
-                + " COUNT(*) FROM retail_listings) listings"));
+            "SELECT (SELECT COUNT(*) FROM products WHERE synthetic=false AND catalog_active=true)"
+                + " products,(SELECT COUNT(*) FROM stores WHERE synthetic=false) stores,(SELECT"
+                + " COUNT(*) FROM price_observations WHERE synthetic=false) observations,(SELECT"
+                + " COUNT(*) FROM current_offers c JOIN price_observations p ON"
+                + " p.id=c.observation_id WHERE p.synthetic=false AND"
+                + " p.valid_until>CURRENT_TIMESTAMP(6)) currentOffers,(SELECT COUNT(*) FROM"
+                + " retail_listings) listings"));
     state.put("sources", registry.list());
     state.put("jobs", db.rows("SELECT * FROM live_refresh_jobs ORDER BY id DESC LIMIT 20"));
     state.put("runs", db.rows("SELECT * FROM ingestion_runs ORDER BY id DESC LIMIT 30"));
@@ -182,5 +211,6 @@ public class LiveRefreshService {
   @PreDestroy
   public void stop() {
     worker.shutdownNow();
+    sourceWorkers.shutdownNow();
   }
 }

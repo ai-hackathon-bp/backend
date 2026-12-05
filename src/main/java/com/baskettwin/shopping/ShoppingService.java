@@ -18,6 +18,12 @@ public class ShoppingService {
   private final ProductMatchingProvider matching;
   private final CatalogService catalog;
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.transaction.support.TransactionTemplate tx;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private com.fasterxml.jackson.databind.ObjectMapper json;
+
   public ShoppingService(
       Db db,
       ShoppingListExtractionProvider extraction,
@@ -62,40 +68,55 @@ public class ShoppingService {
           candidates.stream().filter(c -> Db.id(c, "itemId") == Db.id(i, "id")).toList());
     }
     list.put("items", items);
-    list.put("extraction", Map.of("provider", Db.str(list, "extractionProvider"),
-        "mocked", Db.bool(list, "extractionMocked"), "warning", Db.str(list, "extractionWarning")));
+    list.put(
+        "extraction",
+        Map.of(
+            "provider",
+            Db.str(list, "extractionProvider"),
+            "mocked",
+            Db.bool(list, "extractionMocked"),
+            "warning",
+            Db.str(list, "extractionWarning")));
     return list;
   }
 
-  @Transactional
   public Map<String, Object> create(long user, String text, String fixture) {
     return create(user, new ExtractionInput(fixture, text, null));
   }
-  @Transactional
+
   public Map<String, Object> create(long user, ExtractionInput input) {
     var result = extraction.extract(input);
-    long id =
-        db.insert("INSERT INTO shopping_lists(user_id,title) VALUES(?,'My shopping list')", user);
-    db.update("UPDATE shopping_lists SET extraction_provider=?,extraction_mocked=?,extraction_warning=? WHERE id=?",
-        result.metadata().provider(), result.metadata().mocked(), result.metadata().warning(), id);
-    for (var i : result.items())
-      db.update(
-          "INSERT INTO"
-              + " shopping_list_items(list_id,raw_text,intent,category_id,quantity,unit,brand_hint,package_size_hint,dietary_constraints,confidence)"
-              + " VALUES(?,?,?,?,?,?,?,?,?,?)",
-          id,
-          i.rawText(),
-          i.normalizedIntent(),
-          i.category(),
-          i.quantity(),
-          i.unit(),
-          i.brandHint(),
-          i.packageSizeHint(),
-          String.join(",", i.dietaryConstraints()),
-          i.confidence());
-    var list = get(user, id);
-    list.put("extraction", result.metadata());
-    return list;
+    return tx.execute(
+        status -> {
+          long id =
+              db.insert(
+                  "INSERT INTO shopping_lists(user_id,title) VALUES(?,'My shopping list')", user);
+          db.update(
+              "UPDATE shopping_lists SET"
+                  + " extraction_provider=?,extraction_mocked=?,extraction_warning=? WHERE id=?",
+              result.metadata().provider(),
+              result.metadata().mocked(),
+              result.metadata().warning(),
+              id);
+          for (var i : result.items())
+            db.update(
+                "INSERT INTO"
+                    + " shopping_list_items(list_id,raw_text,intent,category_id,quantity,unit,brand_hint,package_size_hint,dietary_constraints,confidence)"
+                    + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                id,
+                i.rawText(),
+                i.normalizedIntent(),
+                i.category(),
+                i.quantity(),
+                i.unit(),
+                i.brandHint(),
+                i.packageSizeHint(),
+                String.join(",", i.dietaryConstraints()),
+                i.confidence());
+          var list = get(user, id);
+          list.put("extraction", result.metadata());
+          return list;
+        });
   }
 
   @Transactional
@@ -160,10 +181,14 @@ public class ShoppingService {
     return get(user, id);
   }
 
-  @Transactional
   public Map<String, Object> resolve(long user, long id) {
-    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(155).toNanos();
-    get(user, id);
+    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(165).toNanos();
+    var snapshot = get(user, id);
+    long version = Db.id(snapshot, "version");
+    long twinVersion =
+        Db.id(db.one("SELECT version FROM digital_twins WHERE user_id=?", user), "version");
+    record Pending(long itemId, ProductMatch match, String context) {}
+    var pending = new ArrayList<Pending>();
     var items = db.rows("SELECT * FROM shopping_list_items WHERE list_id=?", id);
     Db.require(
         !items.isEmpty() && items.stream().allMatch(i -> Db.bool(i, "confirmed")),
@@ -173,45 +198,121 @@ public class ShoppingService {
             db.one("SELECT dietary_constraints FROM user_settings WHERE user_id=?", user),
             "dietaryConstraints");
     for (var i : items) {
-      if (System.nanoTime() > deadline) throw new org.springframework.web.server.ResponseStatusException(
-          org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "Product matching took too long. Choose catalog products manually or split the list and retry.");
+      if (System.nanoTime() > deadline - java.time.Duration.ofSeconds(55).toNanos())
+        throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+            "Product matching took too long. Choose catalog products manually or split the list and"
+                + " retry.");
       var constraints =
           Arrays.stream((global + "," + Db.str(i, "dietaryConstraints")).split(","))
               .map(String::trim)
               .filter(s -> !s.isEmpty())
               .distinct()
               .toList();
-      var candidates = catalog.candidates(user, Db.str(i, "categoryId"), Db.str(i, "intent"));
       Long explicit =
           Db.bool(i, "explicitChoice") && i.get("productId") != null ? Db.id(i, "productId") : null;
+      var candidates =
+          catalog.candidates(
+              user,
+              Db.str(i, "categoryId"),
+              Db.str(i, "intent"),
+              Db.str(i, "rawText"),
+              explicit,
+              Db.money(i, "quantity"),
+              Db.str(i, "unit"),
+              Db.str(i, "brandHint"),
+              constraints);
+      var personal = catalog.personalContext(user, Db.str(i, "categoryId"));
       var match =
           matching.match(
               new MatchingInput(
-                  Db.str(i, "intent"), Db.str(i, "brandHint"), constraints, candidates, explicit,
-                  Db.str(i, "rawText") + "; requested " + i.get("quantity") + " " + Db.str(i, "unit")));
+                  Db.str(i, "intent"),
+                  Db.str(i, "brandHint"),
+                  constraints,
+                  candidates,
+                  explicit,
+                  Db.str(i, "rawText")
+                      + "; requested "
+                      + i.get("quantity")
+                      + " "
+                      + Db.str(i, "unit"),
+                  Db.money(i, "quantity"),
+                  Db.str(i, "unit"),
+                  Db.str(i, "packageSizeHint"),
+                  personal));
       if (explicit != null)
         Db.require(
             match.preferred() != null && match.preferred().productId() == explicit,
             "Selected product conflicts with requirements or was rejected");
-      db.update(
-          "UPDATE shopping_list_items SET product_id=?,explanation=?,match_type=?,confidence=?"
-              + " WHERE id=?",
-          match.preferred() == null ? null : match.preferred().productId(),
-          match.explanation(),
-          match.matchType(),
-          match.metadata().confidence(),
-          Db.id(i, "id"));
-      db.update("DELETE FROM shopping_item_candidates WHERE item_id=?", Db.id(i, "id"));
-      var options = new ArrayList<>(match.alternatives());
-      if (match.preferred() != null) options.addFirst(match.preferred());
-      for (var c : options)
-        db.update(
-            "INSERT INTO shopping_item_candidates(item_id,product_id,score) VALUES(?,?,?)",
-            Db.id(i, "id"),
-            c.productId(),
-            c.historyScore());
+      try {
+        pending.add(
+            new Pending(
+                Db.id(i, "id"),
+                match,
+                json.writeValueAsString(
+                    Map.of(
+                        "preferenceProductIds",
+                        personal.stream().map(Candidate::productId).toList(),
+                        "evidenceReceiptIds",
+                        match.metadata().evidenceReceiptIds(),
+                        "retrievedCandidates",
+                        candidates.size(),
+                        "quantity",
+                        i.get("quantity"),
+                        "unit",
+                        i.get("unit")))));
+      } catch (java.io.IOException ex) {
+        throw new IllegalStateException(ex);
+      }
     }
-    db.update("UPDATE shopping_lists SET status='RESOLVED',version=version+1 WHERE id=?", id);
-    return get(user, id);
+    return tx.execute(
+        status -> {
+          db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
+          Db.conflict(
+              Db.id(db.one("SELECT version FROM digital_twins WHERE user_id=?", user), "version")
+                  == twinVersion);
+          Db.conflict(
+              Db.str(
+                      db.one(
+                          "SELECT dietary_constraints FROM user_settings WHERE user_id=? FOR"
+                              + " UPDATE",
+                          user),
+                      "dietaryConstraints")
+                  .equals(global));
+          Db.conflict(
+              db.update(
+                      "UPDATE shopping_lists SET status='RESOLVED',version=version+1 WHERE id=? AND"
+                          + " user_id=? AND version=?",
+                      id,
+                      user,
+                      version)
+                  == 1);
+          for (var entry : pending) {
+            var match = entry.match();
+            db.update(
+                "UPDATE shopping_list_items SET"
+                    + " product_id=?,explanation=?,match_type=?,confidence=?,matching_provider=?,matching_context=?"
+                    + " WHERE id=? AND list_id=?",
+                match.preferred() == null ? null : match.preferred().productId(),
+                match.explanation(),
+                match.matchType(),
+                match.metadata().confidence(),
+                match.metadata().provider(),
+                entry.context(),
+                entry.itemId(),
+                id);
+            db.update("DELETE FROM shopping_item_candidates WHERE item_id=?", entry.itemId());
+            var options = new ArrayList<>(match.alternatives());
+            if (match.preferred() != null) options.addFirst(match.preferred());
+            int rank = options.size();
+            for (var candidate : options)
+              db.update(
+                  "INSERT INTO shopping_item_candidates(item_id,product_id,score) VALUES(?,?,?)",
+                  entry.itemId(),
+                  candidate.productId(),
+                  rank--);
+          }
+          return get(user, id);
+        });
   }
 }

@@ -476,7 +476,20 @@ class ApplicationIntegrationTest {
         new com.baskettwin.ai.rules.CatalogMatchingRules()
             .match(
                 new com.baskettwin.ai.dto.AiModels.MatchingInput(
-                    "milk", "Actual", List.of(), catalog.candidates(uid, "milk", "milk"), null));
+                    "milk",
+                    "Actual",
+                    List.of(),
+                    catalog.candidates(
+                        uid,
+                        "milk",
+                        "milk",
+                        "Actual",
+                        null,
+                        BigDecimal.ONE,
+                        "PIECE",
+                        "Actual",
+                        List.of()),
+                    null));
     assertNotNull(match.preferred());
     assertEquals(first, match.preferred().productId());
     assertEquals(new java.math.BigDecimal("1.000"), catalog.product(first).get("packageAmount"));
@@ -625,5 +638,494 @@ class ApplicationIntegrationTest {
         "DELETE FROM price_observations WHERE external_id IN (?,?)",
         key + "regular",
         key + "promotion");
+  }
+
+  @Autowired com.baskettwin.ingestion.live.CatalogCrawl crawls;
+
+  @Test
+  void fullCatalogResumesFailedFinalPageWithoutReprocessingCompletedPages() throws Exception {
+    var http = org.mockito.Mockito.mock(com.baskettwin.ingestion.live.RetailHttp.class);
+    var fail = new java.util.concurrent.atomic.AtomicBoolean(true);
+    var firstCalls = new java.util.concurrent.atomic.AtomicInteger();
+    String marker = "full-test-" + UUID.randomUUID();
+    org.mockito.Mockito.when(
+            http.postJson(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(
+            call -> {
+              String query = ((Map<?, ?>) call.getArgument(1)).get("query").toString();
+              int page =
+                  Integer.parseInt(query.substring(query.indexOf("page: ") + 6).split(",")[0]);
+              if (page == 1) firstCalls.incrementAndGet();
+              if (page == 6 && fail.get())
+                throw new IllegalStateException("test final-page outage");
+              var items = new ArrayList<Map<String, Object>>();
+              for (int n = (page - 1) * 100; n < Math.min(page * 100, 501); n++)
+                items.add(
+                    Map.of(
+                        "id",
+                        marker + n,
+                        "name",
+                        "Catalog item " + n + " 500 g",
+                        "url_key",
+                        marker + n,
+                        "price",
+                        100,
+                        "status",
+                        "AVAILABLE"));
+              return json.valueToTree(
+                  Map.of(
+                      "data",
+                      Map.of(
+                          "products",
+                          Map.of(
+                              "products",
+                              items,
+                              "paginatorInfo",
+                              Map.of(
+                                  "total",
+                                  501,
+                                  "currentPage",
+                                  page,
+                                  "lastPage",
+                                  6,
+                                  "hasMorePages",
+                                  page < 6)))));
+            });
+    var collector =
+        new com.baskettwin.ingestion.live.FullCatalogCollector(
+            http, new com.baskettwin.ingestion.live.RetailParser(json), liveCatalog, crawls, json);
+    assertThrows(IllegalStateException.class, () -> collector.sync("groby"));
+    var run =
+        db.one("SELECT * FROM catalog_crawls WHERE source_id='groby' ORDER BY id DESC LIMIT 1");
+    assertEquals("INCOMPLETE", run.get("status"));
+    assertEquals(1, firstCalls.get());
+    fail.set(false);
+    assertEquals(501, collector.sync("groby"));
+    assertEquals(1, firstCalls.get());
+    assertEquals(
+        "COMPLETE",
+        db.one("SELECT status FROM catalog_crawls WHERE id=?", run.get("id")).get("status"));
+  }
+
+  @Test
+  void unknownPackagesAreSearchableAndNeverPretendToHaveKnownDimensions() {
+    long id =
+        liveCatalog.retailerProduct(
+            "coop-online",
+            "unknown-" + UUID.randomUUID(),
+            "Special bread without package details",
+            "",
+            "https://www.cooponline.hu/Test",
+            null);
+    assertFalse(Db.bool(catalog.product(id), "packageKnown"));
+    assertTrue(
+        catalog.search("Special bread without", 0).stream().anyMatch(p -> Db.id(p, "id") == id));
+  }
+
+  @Test
+  void retrievalFindsOwnedPreferencePastFormerFirstHundredCutoff() {
+    long desired = 0;
+    for (int n = 0; n < 115; n++)
+      desired =
+          liveCatalog.retailerProduct(
+              "coop-online",
+              "retrieve-" + UUID.randomUUID(),
+              "Mizo tej 1 L variant " + n,
+              "1 L",
+              "https://www.cooponline.hu/Test",
+              null);
+    db.update(
+        "INSERT INTO"
+            + " twin_preferences(user_id,category_id,product_id,source,score,confidence,observation_count)"
+            + " VALUES(?,'milk',?,'EXPLICIT',1000,1,0)",
+        uid,
+        desired);
+    var found = catalog.candidates(uid, "milk", "milk", "tej", null, BigDecimal.ONE, "PIECE");
+    assertEquals(desired, found.getFirst().productId());
+    assertTrue(found.getFirst().explicitPreference());
+    long unrelated =
+        db.insert(
+            "INSERT INTO users(email,password_hash,display_name) VALUES(?,'unused','Another"
+                + " shopper')",
+            UUID.randomUUID() + "@example.invalid");
+    assertTrue(
+        catalog.candidates(unrelated, "milk", "milk", "tej", null, BigDecimal.ONE, "PIECE").stream()
+            .noneMatch(com.baskettwin.ai.dto.AiModels.Candidate::explicitPreference));
+  }
+
+  @Test
+  void catalogConstraintsAreAppliedBeforeTopK() {
+    String marker = "HistoryMilk" + UUID.randomUUID().toString().replace("-", "");
+    for (int n = 0; n < 45; n++) {
+      long p =
+          liveCatalog.retailerProduct(
+              "groby",
+              marker + n,
+              marker + " tej 1 L " + n,
+              "1 L",
+              "https://www.groby.hu/test",
+              null);
+      db.update(
+          "INSERT INTO"
+              + " twin_preferences(user_id,category_id,product_id,source,score,confidence,observation_count)"
+              + " VALUES(?,'milk',?,'INFERRED',100,1,100)",
+          uid,
+          p);
+    }
+    long compatible =
+        liveCatalog.retailerProduct(
+            "groby",
+            marker + "allowed",
+            "RequestedBrand laktózmentes tej 1 L",
+            "1 L",
+            "https://www.groby.hu/test",
+            null);
+    var result =
+        catalog.candidates(
+            uid,
+            "milk",
+            "milk",
+            "tej",
+            null,
+            BigDecimal.ONE,
+            "PIECE",
+            "RequestedBrand",
+            List.of("lactose-free"));
+    assertTrue(result.stream().anyMatch(c -> c.productId() == compatible));
+    assertTrue(result.stream().allMatch(c -> c.dietaryTags().contains("lactose-free")));
+    assertFalse(catalog.personalContext(uid, "milk").isEmpty());
+  }
+
+  @Test
+  void overlappingGvhPagesCannotClaimCompleteEvenWhenRowCountsMatch() {
+    long run = crawls.begin("gvh");
+    String base = "https://arfigyelo.gvh.hu/api/products-by-category/999?limit=100";
+    for (int page = 0; page < 2; page++) {
+      crawls.add(run, base + "&offset=" + (page * 2), "GVH");
+      var task = crawls.next(run);
+      int n = page;
+      crawls.commit(
+          run,
+          task,
+          "page" + page,
+          2,
+          4,
+          () -> {
+            crawls.streamProduct(run, base, "id" + n);
+            crawls.streamProduct(run, base, "id" + (n + 1));
+          });
+    }
+    assertThrows(IllegalStateException.class, () -> crawls.finish(run));
+    assertEquals(
+        "INCOMPLETE", db.one("SELECT status FROM catalog_crawls WHERE id=?", run).get("status"));
+    assertEquals(
+        0L,
+        Db.id(
+            db.one("SELECT COUNT(*) n FROM catalog_crawl_stream_products WHERE crawl_id=?", run),
+            "n"));
+    assertEquals(
+        2L,
+        Db.id(
+            db.one(
+                "SELECT COUNT(*) n FROM catalog_crawl_pages WHERE crawl_id=? AND state='PENDING'",
+                run),
+            "n"));
+  }
+
+  @Test
+  void delayedEmptyShopSnapshotCannotWithdrawNewerQuotes() {
+    long product =
+        liveCatalog.retailerProduct(
+            "groby",
+            "snapshot-" + UUID.randomUUID(),
+            "Snapshot test milk 1 L",
+            "1 L",
+            "https://www.groby.hu/test",
+            null);
+    var t = Instant.now().minusSeconds(10);
+    var row = new HashMap<String, String>();
+    row.putAll(
+        Map.of(
+            "externalId",
+            "snapshot-" + UUID.randomUUID(),
+            "productId",
+            Long.toString(product),
+            "storeId",
+            "2",
+            "amount",
+            "349",
+            "currency",
+            "HUF",
+            "scope",
+            "PHYSICAL_STORE",
+            "sourceUrl",
+            "https://arfigyelo.gvh.hu/",
+            "observedAt",
+            t.plusSeconds(5).toString(),
+            "validFrom",
+            t.minusSeconds(10).toString(),
+            "validUntil",
+            t.plusSeconds(3600).toString()));
+    imports.reconcileSnapshot("gvh", product, List.of(2L), List.of(row), t.plusSeconds(4));
+    imports.reconcileSnapshot("gvh", product, List.of(2L), List.of(), t);
+    assertEquals(
+        1L,
+        Db.id(
+            db.one(
+                "SELECT COUNT(*) n FROM current_offers WHERE product_id=? AND store_id=2", product),
+            "n"));
+    imports.reconcileSnapshot("gvh", product, List.of(2L), List.of(), t.plusSeconds(6));
+    assertEquals(
+        0L,
+        Db.id(
+            db.one(
+                "SELECT COUNT(*) n FROM current_offers WHERE product_id=? AND store_id=2", product),
+            "n"));
+    imports.reconcileSnapshot("gvh", product, List.of(2L), List.of(row), t.plusSeconds(4));
+    assertEquals(
+        0L,
+        Db.id(
+            db.one(
+                "SELECT COUNT(*) n FROM current_offers WHERE product_id=? AND store_id=2", product),
+            "n"));
+  }
+
+  @Test
+  void auchanApiDrainsEveryPageAndCoversMatchingSitemapProducts() throws Exception {
+    var http = org.mockito.Mockito.mock(com.baskettwin.ingestion.live.RetailHttp.class);
+    org.mockito.Mockito.when(http.text("https://auchan.hu/sitemap.xml"))
+        .thenReturn(
+            "<urlset><url><loc>https://auchan.hu/shop/milk.p-8000001</loc></url><url><loc>https://auchan.hu/shop/milk.p-8000002</loc></url><url><loc>https://auchan.hu/shop/milk.p-8000003</loc></url></urlset>");
+    org.mockito.Mockito.when(http.auchanProducts(org.mockito.ArgumentMatchers.anyInt()))
+        .thenAnswer(
+            call -> {
+              int page = call.getArgument(0);
+              var rows = new ArrayList<Map<String, Object>>();
+              for (int n = (page - 1) * 2; n < Math.min(page * 2, 3); n++)
+                rows.add(
+                    Map.of(
+                        "id",
+                        9000001 + n,
+                        "brandName",
+                        "TestBrand",
+                        "defaultVariant",
+                        Map.of(
+                            "sku",
+                            Integer.toString(8000001 + n),
+                            "name",
+                            "TestBrand milk 1 L " + n,
+                            "packageInfo",
+                            Map.of("packageSize", 1, "packageUnit", "L"),
+                            "price",
+                            Map.of(
+                                "currency",
+                                "HUF",
+                                "gross",
+                                400,
+                                "grossDiscounted",
+                                300,
+                                "isDiscounted",
+                                true,
+                                "discountValidFrom",
+                                "2020-01-01T00:00:00Z",
+                                "discountValidTo",
+                                "2020-01-02T00:00:00Z"))));
+              return json.valueToTree(
+                  Map.of("results", rows, "itemCount", 3, "currentPage", page, "pageCount", 2));
+            });
+    var collector =
+        new com.baskettwin.ingestion.live.FullCatalogCollector(
+            http, new com.baskettwin.ingestion.live.RetailParser(json), liveCatalog, crawls, json);
+    assertEquals(3, collector.sync("auchan"));
+    org.mockito.Mockito.verify(http).auchanProducts(2);
+    org.mockito.Mockito.verify(http, org.mockito.Mockito.times(1))
+        .text(org.mockito.ArgumentMatchers.anyString());
+    var run =
+        db.one("SELECT * FROM catalog_crawls WHERE source_id='auchan' ORDER BY id DESC LIMIT 1");
+    assertEquals("COMPLETE", run.get("status"));
+    var listing =
+        db.one(
+            "SELECT * FROM retail_listings WHERE source_id='auchan' AND"
+                + " external_id='8000001:promotion'");
+    assertTrue(
+        ((java.sql.Timestamp) listing.get("validUntil")).toInstant().isBefore(Instant.now()));
+    assertEquals("TestBrand", catalog.product(Db.id(listing, "productId")).get("brand"));
+  }
+
+  @Test
+  void coopCoversMixedCaseAndSpdProductsAndReconcilesAllCategoryPages() throws Exception {
+    var http = org.mockito.Mockito.mock(com.baskettwin.ingestion.live.RetailHttp.class);
+    var urls =
+        List.of(
+            "https://www.cooponline.hu/spd/111/Mixed-Name",
+            "https://www.cooponline.hu/Mixed-case-Name500G",
+            "https://www.cooponline.hu/UPPER-CASE-PRODUCT");
+    String marker = "coop-full-" + UUID.randomUUID();
+    org.mockito.Mockito.when(http.text(org.mockito.ArgumentMatchers.anyString()))
+        .thenAnswer(
+            call -> {
+              String url = call.getArgument(0);
+              if (url.endsWith("sitemap.xml"))
+                return "<urlset xmlns:image='http://www.google.com/schemas/sitemap-image/1.1'>"
+                    + urls.stream()
+                        .map(
+                            u ->
+                                "<url><loc>"
+                                    + u
+                                    + "</loc><image:image><image:loc>https://www.cooponline.hu/img/test.jpg</image:loc></image:image></url>")
+                        .collect(java.util.stream.Collectors.joining())
+                    + "<url><loc>https://www.cooponline.hu/Tej</loc></url></urlset>";
+              if (url.equals("https://www.cooponline.hu/")) return "<a href='/Tej#'>Milk</a>";
+              if (url.equals("https://www.cooponline.hu/Tej"))
+                return "<script>action: 'cat_art_list'</script>";
+              if (url.contains("action=cat_art_list")) {
+                int page = url.contains("page=2&") ? 2 : 1;
+                StringBuilder html =
+                    new StringBuilder(
+                        "<span class='page-item__last-page-text'>2</span><span"
+                            + " class='product-num'>3</span>");
+                for (int n = (page - 1) * 2; n < Math.min(page * 2, 3); n++)
+                  html.append("<div class='product' data-sku='")
+                      .append(marker + n)
+                      .append("'><h2 class='product__name'><a href='")
+                      .append(urls.get(n))
+                      .append("'>Milk 500 ml ")
+                      .append(n)
+                      .append("</a></h2></div>");
+                return json.writeValueAsString(Map.of("product_list_content", html.toString()));
+              }
+              throw new IllegalStateException(
+                  "Product already covered by category must not be fetched: " + url);
+            });
+    var collector =
+        new com.baskettwin.ingestion.live.FullCatalogCollector(
+            http, new com.baskettwin.ingestion.live.RetailParser(json), liveCatalog, crawls, json);
+    assertEquals(3, collector.sync("coop-online"));
+    assertEquals(
+        "COMPLETE",
+        db.one(
+                "SELECT status FROM catalog_crawls WHERE source_id='coop-online' ORDER BY id DESC"
+                    + " LIMIT 1")
+            .get("status"));
+  }
+
+  @Test
+  void auchanCanonicalSkuCannotOverwriteProvisionalNumericApiIdentity() {
+    String collision = "collision-" + UUID.randomUUID();
+    long old =
+        liveCatalog.retailerProduct(
+            "coop-online",
+            collision,
+            "Original customer-referenced item 1 L",
+            "1 L",
+            "https://www.cooponline.hu/Test",
+            null);
+    db.update(
+        "INSERT INTO external_product_mappings(source_id,external_id,product_id,raw_data)"
+            + " VALUES('auchan',?,?,?)",
+        collision,
+        old,
+        "{}");
+    long correct =
+        liveCatalog.retailerProduct(
+            "auchan",
+            collision,
+            "Correct SKU product 500 g",
+            "500 g",
+            "https://auchan.hu/shop/-.p-1855",
+            null);
+    assertNotEquals(old, correct);
+    assertEquals("Original customer-referenced item 1 L", catalog.product(old).get("name"));
+    assertEquals(
+        correct,
+        Db.id(
+            db.one(
+                "SELECT product_id FROM external_product_mappings WHERE source_id='auchan' AND"
+                    + " external_id=?",
+                "sku:" + collision),
+            "productId"));
+  }
+
+  @Test
+  void newerEmptySnapshotWinsWhenItsRequestStartedBeforeOlderResponseFinished() {
+    long product =
+        liveCatalog.retailerProduct(
+            "groby",
+            "overlap-" + UUID.randomUUID(),
+            "Overlapping snapshot test milk 1 L",
+            "1 L",
+            "https://www.groby.hu/test",
+            null);
+    var start = Instant.now().minusSeconds(10);
+    var row = new HashMap<String, String>();
+    row.putAll(
+        Map.of(
+            "externalId",
+            "overlap-" + UUID.randomUUID(),
+            "productId",
+            Long.toString(product),
+            "storeId",
+            "2",
+            "amount",
+            "349",
+            "currency",
+            "HUF",
+            "scope",
+            "PHYSICAL_STORE",
+            "sourceUrl",
+            "https://arfigyelo.gvh.hu/",
+            "observedAt",
+            start.plusSeconds(5).toString(),
+            "validFrom",
+            start.minusSeconds(10).toString(),
+            "validUntil",
+            start.plusSeconds(3600).toString()));
+    imports.reconcileSnapshot("gvh", product, List.of(2L), List.of(row), start);
+    imports.reconcileSnapshot("gvh", product, List.of(2L), List.of(), start.plusSeconds(1));
+    assertEquals(
+        0L,
+        Db.id(
+            db.one(
+                "SELECT COUNT(*) n FROM current_offers WHERE product_id=? AND store_id=2", product),
+            "n"));
+  }
+
+  @Test
+  void completedLegacyAuCatalogIsRescheduledByNamespaceUpgrade() throws Exception {
+    // Execute the actual migration against an existing completed legacy generation.
+    // Preserve mappings made by other tests while simulating pre-namespace source state.
+    db.update(
+        "UPDATE external_product_mappings SET external_id=CONCAT('saved:',external_id) WHERE"
+            + " source_id='auchan' AND external_id LIKE 'sku:%'");
+    try {
+      long run =
+          db.insert(
+              "INSERT INTO catalog_crawls(source_id,status,finished_at)"
+                  + " VALUES('auchan','COMPLETE',CURRENT_TIMESTAMP(6))");
+      crawls.add(run, "https://auchan.hu/api/v2/products?itemsPerPage=100&page=1", "AUCHAN");
+      db.update("UPDATE catalog_crawl_pages SET state='DONE' WHERE crawl_id=?", run);
+      String sql =
+          new String(
+              getClass()
+                  .getResourceAsStream(
+                      "/db/migration/V14__resume_completed_auchan_identity_upgrade.sql")
+                  .readAllBytes(),
+              java.nio.charset.StandardCharsets.UTF_8);
+      for (String statement : sql.replaceAll("(?m)^--.*$", "").split(";"))
+        if (!statement.isBlank()) db.update(statement);
+      assertEquals(
+          "INCOMPLETE", db.one("SELECT status FROM catalog_crawls WHERE id=?", run).get("status"));
+      assertEquals(
+          "PENDING",
+          db.one("SELECT state FROM catalog_crawl_pages WHERE crawl_id=?", run).get("state"));
+      assertFalse(crawls.completedToday("auchan"));
+      db.update("DELETE FROM catalog_crawl_pages WHERE crawl_id=?", run);
+      db.update("DELETE FROM catalog_crawls WHERE id=?", run);
+    } finally {
+      db.update(
+          "UPDATE external_product_mappings SET external_id=SUBSTRING(external_id,7) WHERE"
+              + " source_id='auchan' AND external_id LIKE 'saved:sku:%'");
+    }
   }
 }

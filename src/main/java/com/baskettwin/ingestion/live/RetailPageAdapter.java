@@ -45,16 +45,23 @@ public class RetailPageAdapter implements SourceAdapter {
 
   public Set<String> capabilities() {
     return Set.of(
-        "PUBLIC_STRUCTURED_DATA", "DAILY", "BOUNDED_CRAWL", "SOURCE_LINKS", "SAMPLE_REFRESH");
+        "PUBLIC_STRUCTURED_DATA",
+        "DAILY",
+        id.equals("spar") ? "DOCUMENT_DISCOVERY" : "FULL_CATALOG",
+        "SOURCE_LINKS",
+        "SAMPLE_REFRESH");
   }
 
   public int sync() {
     return sync(false);
   }
 
+  @org.springframework.beans.factory.annotation.Autowired private FullCatalogCollector full;
+
   public int sync(boolean sample) {
     if (!enabled()) throw new IllegalStateException("Retailer source is disabled");
     config.validate();
+    if (!sample && full != null) return full.sync(id());
     var queue = new ArrayDeque<>(seeds);
     var seen = new HashSet<String>();
     var records = new HashSet<String>();

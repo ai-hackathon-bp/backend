@@ -114,13 +114,17 @@ public class LiveCatalog {
                     case "db" -> "PIECE";
                     default -> "";
                   };
-              Db.require(!unit.isBlank(), "Unsupported source product unit");
+              boolean packageKnown = !unit.isBlank();
+              if (!packageKnown) unit = "PIECE";
               BigDecimal amount = new BigDecimal(p.path("packaging").asText("1").replace(',', '.'));
               Db.require(
                   amount.signum() > 0 && amount.compareTo(BigDecimal.valueOf(100000)) < 0,
                   "Invalid source package size");
+              if (!packageKnown) amount = BigDecimal.ONE;
               boolean variable =
-                  !p.path("unitTitle").asText("db").equals("db") && !unit.equals("PIECE");
+                  packageKnown
+                      && !p.path("unitTitle").asText("db").equals("db")
+                      && !unit.equals("PIECE");
               String category = ProductNormalizer.category(name);
               db.update(
                   "INSERT IGNORE INTO product_categories(id,name) VALUES(?,?)", category, category);
@@ -166,7 +170,12 @@ public class LiveCatalog {
                     unit,
                     cut(image, 1000),
                     id);
-              db.update("UPDATE products SET variable_weight=? WHERE id=?", variable, id);
+              db.update(
+                  "UPDATE products SET variable_weight=?,dietary_tags=?,package_known=? WHERE id=?",
+                  variable,
+                  ProductNormalizer.dietaryTags(name),
+                  packageKnown,
+                  id);
               if (external.matches("[0-9]{8,14}"))
                 db.update(
                     "INSERT IGNORE INTO product_identifiers(product_id,value) VALUES(?,?)",
@@ -185,6 +194,105 @@ public class LiveCatalog {
                   p.toString());
               return id;
             }));
+  }
+
+  /** Source IDs stay source scoped; unverified retailer IDs are never treated as GTINs. */
+  public long retailerProduct(
+      String source, String external, String name, String packageLabel, String url, JsonNode raw) {
+    Db.require(!external.isBlank() && !name.isBlank(), "Missing retailer product identity");
+    if (source.equals("auchan") && !external.startsWith("sku:")) external = "sku:" + external;
+    var size =
+        ProductNormalizer.packageSize(
+            packageLabel == null || packageLabel.isBlank() ? name : packageLabel);
+    boolean variable =
+        raw != null && Set.of("kg", "liter").contains(raw.path("default_quantity_name").asText());
+    if (source.equals("auchan")
+        && raw != null
+        && raw.path("defaultVariant").path("loose").path("loose").asBoolean()) {
+      String unit = raw.path("defaultVariant").path("unit").asText().toLowerCase(Locale.ROOT);
+      if (Set.of("kg", "l").contains(unit)) {
+        variable = true;
+        size =
+            Optional.of(
+                new ProductNormalizer.PackageSize(
+                    BigDecimal.ONE, unit.toUpperCase(Locale.ROOT), 1));
+      }
+    }
+    if (variable && !source.equals("auchan"))
+      size =
+          Optional.of(
+              new ProductNormalizer.PackageSize(
+                  BigDecimal.ONE,
+                  raw.path("default_quantity_name").asText().equals("kg") ? "KG" : "L",
+                  1));
+    var parsed = size.orElse(new ProductNormalizer.PackageSize(BigDecimal.ONE, "PIECE", 1));
+    String category = ProductNormalizer.category(name);
+    db.update("INSERT IGNORE INTO product_categories(id,name) VALUES(?,?)", category, category);
+    String brandName = raw == null ? "" : raw.path("brandName").asText("");
+    long brand = brand(brandName.isBlank() ? "Not specified by source" : cut(brandName, 100));
+    var mapping =
+        db.rows(
+            "SELECT product_id FROM external_product_mappings WHERE source_id=? AND external_id=?",
+            source,
+            cut(external, 120));
+    Long id =
+        mapping.isEmpty() || mapping.getFirst().get("productId") == null
+            ? null
+            : Db.id(mapping.getFirst(), "productId");
+    // Placeholder fields satisfy the legacy schema; package_known=false prohibits pricing
+    // arithmetic.
+    if (id == null)
+      id =
+          db.insert(
+              "INSERT INTO"
+                  + " products(category_id,brand_id,name,package_amount,package_unit,multipack,synthetic,package_known,variable_weight,dietary_tags)"
+                  + " VALUES(?,?,?,?,?,?,false,?,?,?)",
+              category,
+              brand,
+              cut(name, 200),
+              parsed.amount(),
+              parsed.unit(),
+              parsed.multipack(),
+              size.isPresent(),
+              variable,
+              ProductNormalizer.dietaryTags(name));
+    else
+      db.update(
+          "UPDATE products SET"
+              + " catalog_active=true,category_id=?,brand_id=?,name=?,package_amount=?,package_unit=?,multipack=?,package_known=?,variable_weight=?,dietary_tags=?"
+              + " WHERE id=? AND synthetic=false",
+          category,
+          brand,
+          cut(name, 200),
+          parsed.amount(),
+          parsed.unit(),
+          parsed.multipack(),
+          size.isPresent(),
+          variable,
+          ProductNormalizer.dietaryTags(name),
+          id);
+    db.update(
+        "INSERT INTO external_product_mappings(source_id,external_id,product_id,raw_data)"
+            + " VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE"
+            + " product_id=VALUES(product_id),raw_data=VALUES(raw_data),updated_at=CURRENT_TIMESTAMP(6)",
+        source,
+        cut(external, 120),
+        id,
+        raw == null ? "{}" : raw.toString());
+    db.update(
+        "INSERT IGNORE INTO product_aliases(product_id,alias,language) VALUES(?,?,'hu')",
+        id,
+        cut(ProductNormalizer.normalize(name), 200));
+    return id;
+  }
+
+  public void linkListing(String source, Listing row, long product) {
+    listing(source, row);
+    db.update(
+        "UPDATE retail_listings SET product_id=? WHERE source_id=? AND external_id=?",
+        product,
+        source,
+        cut(row.externalId(), 120));
   }
 
   private long brand(String name) {

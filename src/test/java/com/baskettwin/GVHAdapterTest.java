@@ -57,7 +57,7 @@ class GVHAdapterTest {
                     ? 7L
                     : 8L);
     when(catalog.product(any())).thenReturn(42L);
-    when(importer.reconcileSnapshot(anyString(), anyLong(), anyList(), anyList()))
+    when(importer.reconcileSnapshot(anyString(), anyLong(), anyList(), anyList(), any()))
         .thenReturn(new PriceImportService.ImportResult(2, 0, List.of()));
     return new GVHArfigyeloAdapter(http, catalog, importer, config);
   }
@@ -80,7 +80,8 @@ class GVHAdapterTest {
   @Test
   void explicitlyEmptySnapshotCanWithdrawOffers() throws Exception {
     adapter("{\"shops\":[]}").sync(true);
-    verify(importer).reconcileSnapshot("gvh", 42L, List.of(7L, 8L), List.of());
+    verify(importer)
+        .reconcileSnapshot(eq("gvh"), eq(42L), eq(List.of(7L, 8L)), eq(List.of()), any());
   }
 
   @Test
@@ -105,6 +106,7 @@ class GVHAdapterTest {
                             .allMatch(
                                 row ->
                                     row.get("deposit").equals("50")
-                                        && row.get("availability").equals("UNKNOWN"))));
+                                        && row.get("availability").equals("UNKNOWN"))),
+            any());
   }
 }

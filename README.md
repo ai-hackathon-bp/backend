@@ -16,3 +16,7 @@ Use AI_PROVIDER=ollama through the database local-AI startup script. Actual owne
 
 ## Live retail data
 Use the database `compose.live.yaml` overlay or `scripts/start-live-data.sh`. Flyway V7 adds scoped retailer listings, durable refresh jobs, leaflet links and proportional weight pricing. GVH exact-shop observations feed live comparisons. Developer endpoints under `/api/v1/admin/dev` require ADMIN and CSRF. See [live-data setup and source contracts](https://github.com/ai-hackathon-bp/database/blob/main/docs/LIVE_DATA.md).
+
+
+## Complete catalogs and personalized matching
+Full live refresh now follows all public API pages and product sitemaps with durable resume and coverage counts; `/dev` exposes completion and failures. The live startup script in database enables local AI for typed lists and images by default. Hungarian quantities and per-user saved defaults/confirmed history guide real catalog suggestions; no-history matches are labeled guesses. See [live data](https://github.com/ai-hackathon-bp/database/blob/main/docs/LIVE_DATA.md) and [AI contracts](https://github.com/ai-hackathon-bp/database/blob/main/docs/AI_INTEGRATION.md). Run `frontend/scripts/verify-personalized-ai.mjs` against the live AI stack for actual inference checks.

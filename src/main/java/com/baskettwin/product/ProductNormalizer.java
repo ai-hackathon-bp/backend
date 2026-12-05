@@ -22,18 +22,33 @@ public final class ProductNormalizer {
     String n = normalize(s);
     String[][] aliases = {
       {"cola", "cola", "kola", "pepsi", "coca"},
-      {"milk", "milk", "tej", "mizo"},
+      {"yogurt", "yogurt", "joghurt", "kefir", "turo"},
+      {"cheese", "cheese", "sajt", "trappista"},
+      {"milk", "milk", "tej"},
       {"eggs", "eggs", "egg", "tojas"},
-      {"bread", "bread", "kenyer"},
-      {"pasta", "pasta", "teszta", "spaghetti"},
+      {"bread", "bread", "kenyer", "rozskenyer", "feherkenyer", "cipo"},
+      {"pasta", "pasta", "teszta", "spaghetti", "spagetti"},
       {"rice", "rice", "rizs"},
-      {"yogurt", "yogurt", "joghurt"},
-      {"cheese", "cheese", "sajt"},
       {"fruit", "apple", "banana", "alma", "banan", "fruit"},
       {"vegetables", "potato", "tomato", "onion", "burgonya", "paradicsom", "hagyma"}
     };
-    for (var a : aliases) for (int i = 1; i < a.length; i++) if (n.contains(a[i])) return a[0];
+    for (var a : aliases)
+      for (int i = 1; i < a.length; i++)
+        if (Pattern.compile("\\b" + Pattern.quote(a[i]) + "\\b").matcher(n).find()) return a[0];
     return "other";
+  }
+
+  public static String dietaryTags(String name) {
+    String n = normalize(name);
+    var tags = new ArrayList<String>();
+    if (n.contains("laktozmentes") || n.contains("lactose free")) tags.add("lactose-free");
+    if (n.contains("glutenmentes") || n.contains("gluten free")) tags.add("gluten-free");
+    if (n.contains("cukormentes")
+        || n.contains("sugar free")
+        || category(n).equals("cola") && (n.contains("zero") || n.contains("pepsi max")))
+      tags.add("sugar-free");
+    if (n.contains("vegan")) tags.add("vegan");
+    return String.join(",", tags);
   }
 
   public record PackageSize(BigDecimal amount, String unit, int multipack) {}

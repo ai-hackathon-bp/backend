@@ -21,8 +21,14 @@ public final class AiModels {
   }
 
   public record ExtractionInput(String fixture, String manualText, String fileHash, byte[] image) {
-    public ExtractionInput(String fixture, String manualText, String fileHash) { this(fixture, manualText, fileHash, null); }
-    @Override public String toString() { return "ExtractionInput[private input]"; }
+    public ExtractionInput(String fixture, String manualText, String fileHash) {
+      this(fixture, manualText, fileHash, null);
+    }
+
+    @Override
+    public String toString() {
+      return "ExtractionInput[private input]";
+    }
   }
 
   public record Intention(
@@ -71,7 +77,39 @@ public final class AiModels {
       int observationCount,
       List<Long> receiptIds,
       boolean explicitPreference,
-      boolean rejected) {}
+      boolean rejected,
+      boolean packageKnown) {
+    public Candidate(
+        long productId,
+        String name,
+        String brand,
+        String category,
+        BigDecimal packageAmount,
+        String packageUnit,
+        int multipack,
+        String dietaryTags,
+        double historyScore,
+        int observationCount,
+        List<Long> receiptIds,
+        boolean explicitPreference,
+        boolean rejected) {
+      this(
+          productId,
+          name,
+          brand,
+          category,
+          packageAmount,
+          packageUnit,
+          multipack,
+          dietaryTags,
+          historyScore,
+          observationCount,
+          receiptIds,
+          explicitPreference,
+          rejected,
+          true);
+    }
+  }
 
   public record MatchingInput(
       String intent,
@@ -79,9 +117,37 @@ public final class AiModels {
       List<String> dietaryConstraints,
       List<Candidate> candidates,
       Long explicitProductId,
-      String description) {
-    public MatchingInput(String intent, String brandHint, List<String> dietaryConstraints,
-        List<Candidate> candidates, Long explicitProductId) {
+      String description,
+      BigDecimal quantity,
+      String unit,
+      String packageHint,
+      List<Candidate> personalContext) {
+    public MatchingInput(
+        String intent,
+        String brandHint,
+        List<String> dietaryConstraints,
+        List<Candidate> candidates,
+        Long explicitProductId,
+        String description) {
+      this(
+          intent,
+          brandHint,
+          dietaryConstraints,
+          candidates,
+          explicitProductId,
+          description,
+          BigDecimal.ONE,
+          "PIECE",
+          null,
+          List.of());
+    }
+
+    public MatchingInput(
+        String intent,
+        String brandHint,
+        List<String> dietaryConstraints,
+        List<Candidate> candidates,
+        Long explicitProductId) {
       this(intent, brandHint, dietaryConstraints, candidates, explicitProductId, intent);
     }
   }
