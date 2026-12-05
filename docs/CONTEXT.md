@@ -5,3 +5,5 @@
 2026-12-05 mobile refactor: local codex/mobile-journey branch. Guest sessions, persistent search preferences and mobile upload-to-receipt flow implemented. Read docs/handoffs/2026-12-05-mobile-journey.md before continuing. These changes are not pushed.
 
 2026-12-05 local-ai-01: actual local Ollama integration; ai-runtime is the fourth sibling repo. Read the local-ai-01 task and latest handoff; canonical setup is database/README.md and contracts database/docs/AI_INTEGRATION.md.
+
+Final local-ai-01 state: implemented, published to main, deployed and verified on Windows NVIDIA. See docs/handoffs/2026-12-05-local-ai-01-0729.md for exact commits, tests, timings, startup, limitations and next owner.
