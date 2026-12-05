@@ -10,3 +10,7 @@
 - A separate integration review found no runtime, CI, history or secret-inclusion blockers. The stale implementation-status publication paragraph was corrected.
 - No real credentials, private uploads, dependencies or build products are included.
 - Prepared for publication after this commit. Next: normal push to `main`, verify remote IDs and inspect GitHub Actions. The delivery chat records publication outcome.
+
+## Publication attempt
+
+Normal `git push origin HEAD:main` was attempted for all three repositories and rejected with HTTP 403: permission denied to AdyStudios. GitHub API confirms READ repository access, despite the account being an active organization member. No remote branch was changed and no force push was attempted. Grant this GitHub account repository Write access (or authenticate an account that already has it), then run `git push origin main` from each checkout. Local main contains the reviewed integration commits. GitHub Actions cannot run until publication succeeds.

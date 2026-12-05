@@ -6,4 +6,4 @@
 - Ownership: this isolated worktree; existing remote task records are complete. No active overlapping task is recorded.
 - Dependencies: compatible backend, frontend and database commits; authenticated GitHub push.
 - Acceptance: preserve both histories, review integration, validate merged builds and Compose, push without force and verify remote commit IDs.
-- Status: integration and verification complete; ready for normal publication to main. Remote commit verification is reported in the delivery chat.
+- Status: integration and verification complete; publication blocked by GitHub repository access. Normal push returned HTTP 403. The authenticated AdyStudios account has READ permission and push=false on the organization repositories.
