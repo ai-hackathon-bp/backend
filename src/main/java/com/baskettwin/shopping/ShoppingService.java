@@ -1,0 +1,205 @@
+package com.baskettwin.shopping;
+
+import com.baskettwin.ai.contract.*;
+import com.baskettwin.ai.dto.AiModels.*;
+import com.baskettwin.common.Db;
+import com.baskettwin.product.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.util.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class ShoppingService {
+  private final Db db;
+  private final ShoppingListExtractionProvider extraction;
+  private final ProductMatchingProvider matching;
+  private final CatalogService catalog;
+
+  public ShoppingService(
+      Db db,
+      ShoppingListExtractionProvider extraction,
+      ProductMatchingProvider matching,
+      CatalogService catalog) {
+    this.db = db;
+    this.extraction = extraction;
+    this.matching = matching;
+    this.catalog = catalog;
+  }
+
+  public record ItemInput(
+      Long id,
+      @NotBlank @Size(max = 250) String rawText,
+      @NotBlank @Size(max = 100) String intent,
+      @DecimalMin("0.001") @DecimalMax("100000") BigDecimal quantity,
+      @Pattern(regexp = "PIECE|G|KG|ML|L") String unit,
+      @Size(max = 100) String brandHint,
+      @Size(max = 100) String packageSizeHint,
+      @Size(max = 300) String dietaryConstraints,
+      boolean confirmed,
+      Long productId) {}
+
+  public record ListEdit(
+      @PositiveOrZero long version,
+      @NotBlank @Size(max = 150) String title,
+      @NotEmpty @Size(max = 100) List<@Valid ItemInput> items) {}
+
+  public Map<String, Object> get(long user, long id) {
+    var list = db.one("SELECT * FROM shopping_lists WHERE id=? AND user_id=?", id, user);
+    var items = db.rows("SELECT * FROM shopping_list_items WHERE list_id=? ORDER BY id", id);
+    var candidates =
+        db.rows(
+            "SELECT c.item_id,p.*,b.name brand FROM shopping_item_candidates c JOIN products p ON"
+                + " p.id=c.product_id JOIN brands b ON b.id=p.brand_id WHERE c.item_id IN (SELECT"
+                + " id FROM shopping_list_items WHERE list_id=?) ORDER BY c.score DESC,p.id",
+            id);
+    for (var i : items) {
+      if (i.get("productId") != null) i.put("product", catalog.product(Db.id(i, "productId")));
+      i.put(
+          "alternatives",
+          candidates.stream().filter(c -> Db.id(c, "itemId") == Db.id(i, "id")).toList());
+    }
+    list.put("items", items);
+    return list;
+  }
+
+  @Transactional
+  public Map<String, Object> create(long user, String text, String fixture) {
+    var result = extraction.extract(new ExtractionInput(fixture, text, null));
+    long id =
+        db.insert("INSERT INTO shopping_lists(user_id,title) VALUES(?,'My shopping list')", user);
+    for (var i : result.items())
+      db.update(
+          "INSERT INTO"
+              + " shopping_list_items(list_id,raw_text,intent,category_id,quantity,unit,brand_hint,package_size_hint,dietary_constraints,confidence)"
+              + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+          id,
+          i.rawText(),
+          i.normalizedIntent(),
+          i.category(),
+          i.quantity(),
+          i.unit(),
+          i.brandHint(),
+          i.packageSizeHint(),
+          String.join(",", i.dietaryConstraints()),
+          i.confidence());
+    var list = get(user, id);
+    list.put("extraction", result.metadata());
+    return list;
+  }
+
+  @Transactional
+  public Map<String, Object> edit(long user, long id, ListEdit edit) {
+    get(user, id);
+    Db.conflict(
+        db.update(
+                "UPDATE shopping_lists SET title=?,status='REVIEW',version=version+1 WHERE id=? AND"
+                    + " user_id=? AND version=?",
+                edit.title(),
+                id,
+                user,
+                edit.version())
+            == 1);
+    var existing =
+        db.rows("SELECT id FROM shopping_list_items WHERE list_id=?", id).stream()
+            .map(r -> Db.id(r, "id"))
+            .toList();
+    var retained = new HashSet<Long>();
+    for (var i : edit.items()) {
+      String cat = ProductNormalizer.category(i.intent() + " " + i.rawText());
+      Long itemId = i.id();
+      if (itemId != null) {
+        Db.require(existing.contains(itemId) && retained.add(itemId), "Invalid item");
+        db.update(
+            "UPDATE shopping_list_items SET"
+                + " raw_text=?,intent=?,category_id=?,quantity=?,unit=?,brand_hint=?,package_size_hint=?,dietary_constraints=?,confirmed=?,product_id=?,explicit_choice=?,explanation=NULL"
+                + " WHERE id=?",
+            i.rawText(),
+            i.intent(),
+            cat,
+            i.quantity(),
+            i.unit(),
+            i.brandHint(),
+            i.packageSizeHint(),
+            Objects.toString(i.dietaryConstraints(), ""),
+            i.confirmed(),
+            i.productId(),
+            i.productId() != null,
+            itemId);
+      } else {
+        db.update(
+            "INSERT INTO"
+                + " shopping_list_items(list_id,raw_text,intent,category_id,quantity,unit,brand_hint,package_size_hint,dietary_constraints,confirmed,product_id,explicit_choice)"
+                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            id,
+            i.rawText(),
+            i.intent(),
+            cat,
+            i.quantity(),
+            i.unit(),
+            i.brandHint(),
+            i.packageSizeHint(),
+            Objects.toString(i.dietaryConstraints(), ""),
+            i.confirmed(),
+            i.productId(),
+            i.productId() != null);
+      }
+    }
+    for (long old : existing)
+      if (!retained.contains(old)) db.update("DELETE FROM shopping_list_items WHERE id=?", old);
+    return get(user, id);
+  }
+
+  @Transactional
+  public Map<String, Object> resolve(long user, long id) {
+    get(user, id);
+    var items = db.rows("SELECT * FROM shopping_list_items WHERE list_id=?", id);
+    Db.require(
+        !items.isEmpty() && items.stream().allMatch(i -> Db.bool(i, "confirmed")),
+        "Review and confirm your list items before matching products");
+    String global =
+        Db.str(
+            db.one("SELECT dietary_constraints FROM user_settings WHERE user_id=?", user),
+            "dietaryConstraints");
+    for (var i : items) {
+      var constraints =
+          Arrays.stream((global + "," + Db.str(i, "dietaryConstraints")).split(","))
+              .map(String::trim)
+              .filter(s -> !s.isEmpty())
+              .distinct()
+              .toList();
+      var candidates = catalog.candidates(user, Db.str(i, "categoryId"), Db.str(i, "intent"));
+      Long explicit =
+          Db.bool(i, "explicitChoice") && i.get("productId") != null ? Db.id(i, "productId") : null;
+      var match =
+          matching.match(
+              new MatchingInput(
+                  Db.str(i, "intent"), Db.str(i, "brandHint"), constraints, candidates, explicit));
+      if (explicit != null)
+        Db.require(
+            match.preferred() != null && match.preferred().productId() == explicit,
+            "Selected product conflicts with requirements or was rejected");
+      db.update(
+          "UPDATE shopping_list_items SET product_id=?,explanation=?,match_type=?,confidence=?"
+              + " WHERE id=?",
+          match.preferred() == null ? null : match.preferred().productId(),
+          match.explanation(),
+          match.matchType(),
+          match.metadata().confidence(),
+          Db.id(i, "id"));
+      db.update("DELETE FROM shopping_item_candidates WHERE item_id=?", Db.id(i, "id"));
+      var options = new ArrayList<>(match.alternatives());
+      if (match.preferred() != null) options.addFirst(match.preferred());
+      for (var c : options)
+        db.update(
+            "INSERT INTO shopping_item_candidates(item_id,product_id,score) VALUES(?,?,?)",
+            Db.id(i, "id"),
+            c.productId(),
+            c.historyScore());
+    }
+    db.update("UPDATE shopping_lists SET status='RESOLVED',version=version+1 WHERE id=?", id);
+    return get(user, id);
+  }
+}

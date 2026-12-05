@@ -1,0 +1,62 @@
+spring:
+  application:
+    name: BasketTwin
+  datasource:
+    url: jdbc:mariadb://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:baskettwin}?timezone=UTC
+    username: ${DB_USER:baskettwin}
+    password: ${DB_PASSWORD:local-demo-password}
+  jpa:
+    open-in-view: false
+    properties:
+      hibernate.jdbc.time_zone: UTC
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+  servlet:
+    multipart:
+      max-file-size: 8MB
+      max-request-size: 9MB
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+server:
+  servlet:
+    session:
+      timeout: 12h
+      cookie:
+        http-only: true
+        secure: ${COOKIE_SECURE:true}
+        same-site: lax
+  error:
+    include-message: never
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+app:
+  ai-provider: ${AI_PROVIDER:mock}
+  demo: false
+  upload-directory: ${UPLOAD_DIRECTORY:./uploads}
+  upload-retention-days: ${UPLOAD_RETENTION_DAYS:30}
+  cors-origins: ${CORS_ORIGINS:http://localhost:5173}
+  stale-hours: ${PRICE_STALE_THRESHOLD_HOURS:48}
+  source-stale-hours: ${SOURCE_STALE_HOURS:}
+  sync-enabled: ${PRICE_SYNC_ENABLED:false}
+  price-cron: ${PRICE_SYNC_CRON:0 0 5 * * *}
+  store-cron: ${STORE_SYNC_CRON:0 0 2 * * *}
+  product-cron: ${PRODUCT_SYNC_CRON:0 0 3 * * *}
+  off-enabled: ${OPEN_FOOD_FACTS_ENABLED:false}
+  open-prices-enabled: ${OPEN_PRICES_ENABLED:false}
+  osm-enabled: ${OSM_ENABLED:false}
+  overpass-url: ${OVERPASS_URL:https://overpass.private.coffee/api/interpreter}
+  contact: ${SOURCE_CONTACT:local-development}
+
+logging:
+  structured:
+    format:
+      console: ecs

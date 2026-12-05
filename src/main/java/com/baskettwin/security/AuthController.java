@@ -1,0 +1,149 @@
+package com.baskettwin.security;
+
+import com.baskettwin.common.Db;
+import com.baskettwin.config.DemoData;
+import com.baskettwin.user.UserRepository;
+import jakarta.servlet.http.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/v1/auth")
+public class AuthController {
+  private final Db db;
+  private final UserRepository users;
+  private final PasswordEncoder passwords;
+  private final SecurityContextRepository contexts;
+  private final DemoData demo;
+  private final boolean demoEnabled;
+
+  public AuthController(
+      Db db,
+      UserRepository users,
+      PasswordEncoder passwords,
+      SecurityContextRepository contexts,
+      DemoData demo,
+      @Value("${app.demo}") boolean enabled) {
+    this.db = db;
+    this.users = users;
+    this.passwords = passwords;
+    this.contexts = contexts;
+    this.demo = demo;
+    this.demoEnabled = enabled;
+  }
+
+  public record Credentials(
+      @Email @NotBlank String email,
+      @Size(min = 10, max = 72) String password,
+      @Size(max = 80) String displayName) {}
+
+  @GetMapping("/csrf")
+  public Map<String, String> csrf(CsrfToken token) {
+    return Map.of("token", token.getToken(), "headerName", token.getHeaderName());
+  }
+
+  @GetMapping("/config")
+  public Map<String, Object> config() {
+    return Map.of("demoEnabled", demoEnabled, "aiProvider", "mock");
+  }
+
+  @PostMapping("/register")
+  @ResponseStatus(HttpStatus.CREATED)
+  @Transactional
+  public Map<String, Object> register(
+      @Valid @RequestBody Credentials c, HttpServletRequest r, HttpServletResponse s) {
+    Db.require(c.password() != null, "Password is required");
+    String email = c.email().toLowerCase(Locale.ROOT).trim();
+    Db.require(users.findByEmail(email).isEmpty(), "Email is already registered");
+    long id =
+        db.insert(
+            "INSERT INTO users(email,password_hash,display_name) VALUES(?,?,?)",
+            email,
+            passwords.encode(c.password()),
+            c.displayName() == null || c.displayName().isBlank() ? "Shopper" : c.displayName());
+    initialize(id);
+    return signIn(id, "USER", r, s);
+  }
+
+  @PostMapping("/login")
+  public Map<String, Object> login(
+      @Valid @RequestBody Credentials c, HttpServletRequest r, HttpServletResponse s) {
+    var user =
+        users
+            .findByEmail(c.email().toLowerCase(Locale.ROOT).trim())
+            .orElseThrow(
+                () ->
+                    new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED, "Incorrect email or password"));
+    if (c.password() == null || !passwords.matches(c.password(), user.passwordHash))
+      throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Incorrect email or password");
+    return signIn(user.id, user.role, r, s);
+  }
+
+  @PostMapping("/demo")
+  @Transactional
+  public Map<String, Object> demo(HttpServletRequest r, HttpServletResponse s) {
+    if (!demoEnabled) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    long id =
+        db.insert(
+            "INSERT INTO users(email,password_hash,display_name,demo) VALUES(?,?,?,true)",
+            "demo-" + UUID.randomUUID() + "@example.invalid",
+            passwords.encode(UUID.randomUUID().toString()),
+            "Demo shopper");
+    initialize(id);
+    demo.history(id);
+    return signIn(id, "USER", r, s);
+  }
+
+  private void initialize(long id) {
+    db.update("INSERT INTO user_settings(user_id) VALUES(?)", id);
+    db.update(
+        "INSERT INTO user_locations(user_id,label,latitude,longitude) VALUES(?,'Budapest · District"
+            + " V',47.4979,19.0402)",
+        id);
+    db.update("INSERT INTO digital_twins(user_id) VALUES(?)", id);
+  }
+
+  private Map<String, Object> signIn(
+      long id, String role, HttpServletRequest r, HttpServletResponse s) {
+    r.getSession(true);
+    r.changeSessionId();
+    var context = SecurityContextHolder.createEmptyContext();
+    context.setAuthentication(
+        new UsernamePasswordAuthenticationToken(
+            Long.toString(id), null, List.of(new SimpleGrantedAuthority("ROLE_" + role))));
+    SecurityContextHolder.setContext(context);
+    contexts.saveContext(context, r, s);
+    return db.one("SELECT id,email,display_name,role,demo FROM users WHERE id=?", id);
+  }
+
+  @GetMapping("/me")
+  public Map<String, Object> me() {
+    try {
+      return db.one(
+          "SELECT id,email,display_name,role,demo FROM users WHERE id=?", CurrentUser.id());
+    } catch (NumberFormatException e) {
+      throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Please sign in");
+    }
+  }
+
+  @PostMapping("/logout")
+  public Map<String, String> logout(HttpServletRequest r) {
+    var session = r.getSession(false);
+    if (session != null) session.invalidate();
+    SecurityContextHolder.clearContext();
+    return Map.of("status", "SIGNED_OUT");
+  }
+}
