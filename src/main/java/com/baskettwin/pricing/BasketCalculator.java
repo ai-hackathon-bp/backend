@@ -69,11 +69,28 @@ public final class BasketCalculator {
         && !o.observedAt().isBefore(now.minus(Duration.ofHours(hours)));
   }
 
+  public static BigDecimal quantityMultiplier(
+      BigDecimal quantity,
+      String unit,
+      BigDecimal packageAmount,
+      String packageUnit,
+      int multipack,
+      boolean variableWeight) {
+    if (!variableWeight)
+      return BigDecimal.valueOf(packages(quantity, unit, packageAmount, packageUnit, multipack));
+    if (quantity.signum() <= 0
+        || unit.equals("PIECE")
+        || !dimension(unit).equals(dimension(packageUnit)))
+      throw new IllegalArgumentException("Specify a weight or volume for a weighed product");
+    return base(quantity, unit).divide(base(packageAmount, packageUnit), 6, RoundingMode.HALF_UP);
+  }
+
   public static BigDecimal lineTotal(Offer o, int packages) {
-    return o.price()
-        .add(o.deposit())
-        .multiply(BigDecimal.valueOf(packages))
-        .setScale(2, RoundingMode.HALF_UP);
+    return lineTotal(o, BigDecimal.valueOf(packages));
+  }
+
+  public static BigDecimal lineTotal(Offer o, BigDecimal packages) {
+    return o.price().add(o.deposit()).multiply(packages).setScale(2, RoundingMode.HALF_UP);
   }
 
   public static double distance(double lat1, double lon1, double lat2, double lon2) {

@@ -79,18 +79,45 @@ class ApplicationIntegrationTest {
   @Test
   void guestIdentityIsCsrfProtectedDurableAndUpgradeable() throws Exception {
     mvc.perform(post("/api/v1/auth/guest")).andExpect(status().isForbidden());
-    var created=mvc.perform(post("/api/v1/auth/guest").with(csrf())).andExpect(status().isOk()).andReturn();
-    var guest=json.readTree(created.getResponse().getContentAsString());
-    long id=guest.get("id").asLong();assertTrue(guest.get("guest").asBoolean());
-    String header=created.getResponse().getHeader("Set-Cookie");assertTrue(header.contains("HttpOnly"));
-    String token=header.split(";",2)[0].substring("BT_GUEST=".length());
-    assertNotEquals(token,db.one("SELECT token_hash FROM guest_sessions WHERE user_id=?",id).get("tokenHash"));
-    var restored=mvc.perform(post("/api/v1/auth/guest").cookie(new jakarta.servlet.http.Cookie("BT_GUEST",token)).with(csrf())).andExpect(status().isOk()).andReturn();
-    assertEquals(id,json.readTree(restored.getResponse().getContentAsString()).get("id").asLong());
-    var session=(org.springframework.mock.web.MockHttpSession)restored.getRequest().getSession(false);
-    mvc.perform(post("/api/v1/auth/register").session(session).with(csrf()).contentType("application/json").content(json.writeValueAsString(Map.of("email",UUID.randomUUID()+"@example.invalid","password","Secure-test-password","displayName","Shopper"))))
-      .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(id)).andExpect(jsonPath("$.guest").value(false));
-    assertTrue(db.rows("SELECT * FROM guest_sessions WHERE user_id=?",id).isEmpty());
+    var created =
+        mvc.perform(post("/api/v1/auth/guest").with(csrf())).andExpect(status().isOk()).andReturn();
+    var guest = json.readTree(created.getResponse().getContentAsString());
+    long id = guest.get("id").asLong();
+    assertTrue(guest.get("guest").asBoolean());
+    String header = created.getResponse().getHeader("Set-Cookie");
+    assertTrue(header.contains("HttpOnly"));
+    String token = header.split(";", 2)[0].substring("BT_GUEST=".length());
+    assertNotEquals(
+        token,
+        db.one("SELECT token_hash FROM guest_sessions WHERE user_id=?", id).get("tokenHash"));
+    var restored =
+        mvc.perform(
+                post("/api/v1/auth/guest")
+                    .cookie(new jakarta.servlet.http.Cookie("BT_GUEST", token))
+                    .with(csrf()))
+            .andExpect(status().isOk())
+            .andReturn();
+    assertEquals(id, json.readTree(restored.getResponse().getContentAsString()).get("id").asLong());
+    var session =
+        (org.springframework.mock.web.MockHttpSession) restored.getRequest().getSession(false);
+    mvc.perform(
+            post("/api/v1/auth/register")
+                .session(session)
+                .with(csrf())
+                .contentType("application/json")
+                .content(
+                    json.writeValueAsString(
+                        Map.of(
+                            "email",
+                            UUID.randomUUID() + "@example.invalid",
+                            "password",
+                            "Secure-test-password",
+                            "displayName",
+                            "Shopper"))))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.id").value(id))
+        .andExpect(jsonPath("$.guest").value(false));
+    assertTrue(db.rows("SELECT * FROM guest_sessions WHERE user_id=?", id).isEmpty());
   }
 
   @SuppressWarnings("unchecked")
@@ -429,5 +456,174 @@ class ApplicationIntegrationTest {
                 .content("{\"confirmed\":true}"))
         .andExpect(status().isNotFound());
     mvc.perform(get("/api/v1/uploads/1")).andExpect(status().isUnauthorized());
+  }
+
+  @Autowired com.baskettwin.ingestion.live.LiveCatalog liveCatalog;
+
+  @Test
+  void realCatalogMappingIsStableAndNeverReusesSyntheticProducts() throws Exception {
+    String external = "source-test-" + UUID.randomUUID();
+    var product =
+        json.readTree(
+            "{\"id\":\""
+                + external
+                + "\",\"name\":\"Actual UHT tej 1"
+                + " l\",\"unit\":\"l\",\"unitTitle\":\"db\",\"packaging\":\"1\"}");
+    long first = liveCatalog.product(product), second = liveCatalog.product(product);
+    assertEquals(first, second);
+    assertFalse(Db.bool(catalog.product(first), "synthetic"));
+    var match =
+        new com.baskettwin.ai.rules.CatalogMatchingRules()
+            .match(
+                new com.baskettwin.ai.dto.AiModels.MatchingInput(
+                    "milk", "Actual", List.of(), catalog.candidates(uid, "milk", "milk"), null));
+    assertNotNull(match.preferred());
+    assertEquals(first, match.preferred().productId());
+    assertEquals(new java.math.BigDecimal("1.000"), catalog.product(first).get("packageAmount"));
+    var weighed =
+        json.readTree(
+            "{\"id\":\"weight-"
+                + external
+                + "\",\"name\":\"Alma granny smith"
+                + " kg\",\"unit\":\"kg\",\"unitTitle\":\"kg\",\"bulk\":false,\"packaging\":\"1\"}");
+    assertTrue(Db.bool(catalog.product(liveCatalog.product(weighed)), "variableWeight"));
+  }
+
+  @Test
+  void latestSnapshotCanReturnToAnEarlierPriceWithoutDuplicatingHistory() {
+    String key = "live-revert-" + UUID.randomUUID();
+    Instant now = Instant.now();
+    var row =
+        new java.util.HashMap<String, String>(
+            Map.of(
+                "externalId",
+                key + "-a",
+                "productId",
+                "1",
+                "storeId",
+                "1",
+                "amount",
+                "673",
+                "currency",
+                "HUF",
+                "scope",
+                "PHYSICAL_STORE",
+                "sourceUrl",
+                "https://arfigyelo.gvh.hu/",
+                "observedAt",
+                now.minusSeconds(30).toString(),
+                "validFrom",
+                now.minusSeconds(3600).toString(),
+                "validUntil",
+                now.plusSeconds(3600).toString()));
+    assertEquals(1, imports.importLatestSnapshot("gvh", List.of(row)).imported());
+    row.put("externalId", key + "-b");
+    row.put("amount", "720");
+    row.put("observedAt", now.minusSeconds(20).toString());
+    assertEquals(1, imports.importLatestSnapshot("gvh", List.of(row)).imported());
+    row.put("externalId", key + "-a");
+    row.put("amount", "673");
+    row.put("observedAt", now.toString());
+    assertEquals(1, imports.importLatestSnapshot("gvh", List.of(row)).duplicates());
+    var current =
+        db.one(
+            "SELECT o.amount FROM current_offers c JOIN price_observations o ON"
+                + " o.id=c.observation_id WHERE o.source_id='gvh' AND o.product_id=1 AND"
+                + " o.store_id=1");
+    assertEquals(new java.math.BigDecimal("673.00"), current.get("amount"));
+    assertEquals(
+        2L,
+        ((Number)
+                db.one(
+                        "SELECT COUNT(*) count FROM price_observations WHERE external_id IN (?,?)",
+                        key + "-a",
+                        key + "-b")
+                    .get("count"))
+            .longValue());
+    db.update(
+        "DELETE c FROM current_offers c JOIN price_observations o ON o.id=c.observation_id WHERE"
+            + " o.external_id IN (?,?)",
+        key + "-a",
+        key + "-b");
+    db.update("DELETE FROM price_observations WHERE external_id IN (?,?)", key + "-a", key + "-b");
+  }
+
+  @Test
+  void developerRefreshRequiresAdministratorAndCsrf() throws Exception {
+    mvc.perform(post("/api/v1/admin/dev/refresh").with(user("shopper")).with(csrf()))
+        .andExpect(status().isForbidden());
+    mvc.perform(post("/api/v1/admin/dev/refresh").with(user("admin").roles("ADMIN")))
+        .andExpect(status().isForbidden());
+    mvc.perform(get("/api/v1/admin/dev/state").with(user("admin").roles("ADMIN")))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
+  void completeSnapshotRemovesWithdrawnPromotionsButPreservesHistory() {
+    String key = "withdrawal-" + UUID.randomUUID();
+    Instant now = Instant.now();
+    var regular =
+        new java.util.HashMap<String, String>(
+            Map.of(
+                "externalId",
+                key + "regular",
+                "productId",
+                "3",
+                "storeId",
+                "2",
+                "amount",
+                "349",
+                "currency",
+                "HUF",
+                "scope",
+                "PHYSICAL_STORE",
+                "sourceUrl",
+                "https://arfigyelo.gvh.hu/",
+                "observedAt",
+                now.toString(),
+                "validFrom",
+                now.minusSeconds(3600).toString(),
+                "validUntil",
+                now.plusSeconds(3600).toString()));
+    var promotion = new java.util.HashMap<>(regular);
+    promotion.put("externalId", key + "promotion");
+    promotion.put("priceType", "PROMOTION");
+    promotion.put("amount", "249");
+    assertEquals(
+        2,
+        imports.reconcileSnapshot("gvh", 3, List.of(2L), List.of(regular, promotion)).imported());
+    imports.reconcileSnapshot("gvh", 3, List.of(2L), List.of(regular));
+    assertEquals(
+        1L,
+        ((Number)
+                db.one(
+                        "SELECT COUNT(*) count FROM current_offers c JOIN price_observations o ON"
+                            + " o.id=c.observation_id WHERE o.source_id='gvh' AND o.product_id=3"
+                            + " AND o.store_id=2")
+                    .get("count"))
+            .longValue());
+    assertEquals(
+        2L,
+        ((Number)
+                db.one(
+                        "SELECT COUNT(*) count FROM price_observations WHERE external_id IN (?,?)",
+                        key + "regular",
+                        key + "promotion")
+                    .get("count"))
+            .longValue());
+    imports.reconcileSnapshot("gvh", 3, List.of(2L), List.of());
+    assertEquals(
+        0L,
+        ((Number)
+                db.one(
+                        "SELECT COUNT(*) count FROM current_offers c JOIN price_observations o ON"
+                            + " o.id=c.observation_id WHERE o.source_id='gvh' AND o.product_id=3"
+                            + " AND o.store_id=2")
+                    .get("count"))
+            .longValue());
+    db.update(
+        "DELETE FROM price_observations WHERE external_id IN (?,?)",
+        key + "regular",
+        key + "promotion");
   }
 }

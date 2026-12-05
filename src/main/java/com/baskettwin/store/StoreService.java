@@ -9,6 +9,9 @@ import org.springframework.stereotype.Service;
 public class StoreService {
   private final Db db;
 
+  @org.springframework.beans.factory.annotation.Value("${app.live.catalog:false}")
+  private boolean live;
+
   public StoreService(Db db) {
     this.db = db;
   }
@@ -35,7 +38,9 @@ public class StoreService {
     var all =
         db.rows(
             "SELECT s.*,c.name chain FROM stores s LEFT JOIN retail_chains c ON c.id=s.chain_id"
-                + " WHERE latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ?",
+                + " WHERE "
+                + (live ? "s.synthetic=false AND " : "")
+                + " latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ?",
             lat - radius / 110,
             lat + radius / 110,
             lon - radius / (111 * Math.max(.01, Math.cos(Math.toRadians(lat)))),

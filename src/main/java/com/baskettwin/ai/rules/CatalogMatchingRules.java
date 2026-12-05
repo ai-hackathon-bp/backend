@@ -4,8 +4,6 @@ import com.baskettwin.ai.contract.*;
 import com.baskettwin.ai.dto.AiModels.*;
 import com.baskettwin.product.ProductNormalizer;
 import java.util.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.stereotype.Component;
 
 public class CatalogMatchingRules implements ProductMatchingProvider {
   public ProductMatch match(MatchingInput in) {
@@ -16,8 +14,7 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
                 c ->
                     in.brandHint() == null
                         || in.brandHint().isBlank()
-                        || ProductNormalizer.normalize(c.brand())
-                            .equals(ProductNormalizer.normalize(in.brandHint())))
+                        || brandMatches(c, in.brandHint()))
             .filter(
                 c ->
                     in.dietaryConstraints().stream()
@@ -62,6 +59,16 @@ public class CatalogMatchingRules implements ProductMatchingProvider {
             true,
             "REVIEW_REQUIRED",
             null));
+  }
+
+  private boolean brandMatches(Candidate c, String hint) {
+    String brand = ProductNormalizer.normalize(c.brand()),
+        requested = ProductNormalizer.normalize(hint);
+    if (brand.equals(requested)) return true;
+    // GVH omits a brand field. A literal whole-word name match is reviewable evidence;
+    // it does not invent brand metadata or relax a known conflicting brand.
+    return c.brand().equals("Not specified by source")
+        && (" " + ProductNormalizer.normalize(c.name()) + " ").contains(" " + requested + " ");
   }
 
   private double score(Candidate c, MatchingInput in) {

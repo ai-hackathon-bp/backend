@@ -22,13 +22,61 @@ public class PriceImportService {
   }
 
   public ImportResult importRows(String source, List<Map<String, String>> rows) {
+    return importRows(source, rows, false);
+  }
+
+  /** A fresh public snapshot may return to a price seen earlier on the same day. */
+  public ImportResult importLatestSnapshot(String source, List<Map<String, String>> rows) {
+    return importRows(source, rows, true);
+  }
+
+  /**
+   * Replace the current pointers for a complete authoritative product/shop snapshot. Historical
+   * observations remain immutable, including prices that disappeared.
+   */
+  public ImportResult reconcileSnapshot(
+      String source, long product, List<Long> stores, List<Map<String, String>> rows) {
+    Db.require(!stores.isEmpty() && stores.size() <= 300, "Invalid snapshot shop bound");
+    return Objects.requireNonNull(
+        tx.execute(
+            status -> {
+              var result = importRows(source, rows, true);
+              if (!result.errors().isEmpty())
+                throw new IllegalStateException(
+                    "Snapshot validation failed: " + result.errors().getFirst().message());
+              String storePlaceholders = String.join(",", Collections.nCopies(stores.size(), "?"));
+              var args = new ArrayList<Object>();
+              args.add(source);
+              args.add(product);
+              args.addAll(stores);
+              String keep = "";
+              if (!rows.isEmpty()) {
+                keep =
+                    " AND o.external_id NOT IN ("
+                        + String.join(",", Collections.nCopies(rows.size(), "?"))
+                        + ")";
+                rows.forEach(row -> args.add(row.get("externalId")));
+              }
+              db.update(
+                  "DELETE c FROM current_offers c JOIN price_observations o ON"
+                      + " o.id=c.observation_id WHERE o.source_id=? AND o.product_id=? AND"
+                      + " o.store_id IN ("
+                      + storePlaceholders
+                      + ") AND o.price_scope='PHYSICAL_STORE'"
+                      + keep,
+                  args.toArray());
+              return result;
+            }));
+  }
+
+  private ImportResult importRows(String source, List<Map<String, String>> rows, boolean latest) {
     Db.require(rows.size() <= 10000, "Maximum 10000 rows per import");
     int imported = 0, duplicates = 0, index = 1;
     var errors = new ArrayList<RowError>();
     for (var row : rows) {
       index++;
       try {
-        boolean added = Boolean.TRUE.equals(tx.execute(status -> insert(source, row)));
+        boolean added = Boolean.TRUE.equals(tx.execute(status -> insert(source, row, latest)));
         if (added) imported++;
         else duplicates++;
       } catch (Exception e) {
@@ -49,14 +97,55 @@ public class PriceImportService {
     return v.trim();
   }
 
-  private boolean insert(String source, Map<String, String> r) {
+  private boolean insert(String source, Map<String, String> r, boolean latest) {
     String external = value(r, "externalId");
     Db.require(external.length() <= 120, "externalId too long");
-    if (!db.rows(
-            "SELECT id FROM price_observations WHERE source_id=? AND external_id=?",
+    var existing =
+        db.rows(
+            "SELECT * FROM price_observations WHERE source_id=? AND external_id=?",
             source,
-            external)
-        .isEmpty()) return false;
+            external);
+    if (!existing.isEmpty()) {
+      if (latest) {
+        var old = existing.getFirst();
+        Instant fetched = Instant.parse(value(r, "observedAt"));
+        Db.require(!fetched.isAfter(Instant.now().plusSeconds(60)), "Invalid snapshot time");
+        var current =
+            db.rows(
+                "SELECT o.id,o.observed_at FROM current_offers c JOIN price_observations o ON"
+                    + " o.id=c.observation_id WHERE o.source_id=? AND o.product_id=? AND"
+                    + " o.store_id=? AND o.price_type=? AND o.membership_required=? AND"
+                    + " o.price_scope=?",
+                source,
+                old.get("productId"),
+                old.get("storeId"),
+                old.get("priceType"),
+                old.get("membershipRequired"),
+                old.get("priceScope"));
+        boolean newer =
+            current.stream()
+                .noneMatch(
+                    o -> ((java.sql.Timestamp) o.get("observedAt")).toInstant().isAfter(fetched));
+        if (newer && current.stream().noneMatch(o -> Db.id(o, "id") == Db.id(old, "id"))) {
+          db.update(
+              "DELETE c FROM current_offers c JOIN price_observations o ON o.id=c.observation_id"
+                  + " WHERE o.source_id=? AND o.product_id=? AND o.store_id=? AND o.price_type=?"
+                  + " AND o.membership_required=? AND o.price_scope=?",
+              source,
+              old.get("productId"),
+              old.get("storeId"),
+              old.get("priceType"),
+              old.get("membershipRequired"),
+              old.get("priceScope"));
+          db.update(
+              "INSERT INTO current_offers(observation_id,product_id,store_id) VALUES(?,?,?)",
+              old.get("id"),
+              old.get("productId"),
+              old.get("storeId"));
+        }
+      }
+      return false;
+    }
     long product = Long.parseLong(value(r, "productId")),
         store = Long.parseLong(value(r, "storeId"));
     db.one("SELECT id FROM products WHERE id=?", product);

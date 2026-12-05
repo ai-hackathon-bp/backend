@@ -13,3 +13,6 @@ Apply Flyway V4 and V5 before the mobile frontend. POST /api/v1/auth/guest creat
 
 ## Local AI
 Use AI_PROVIDER=ollama through the database local-AI startup script. Actual owner-authorized images go to private Ollama; explicit examples remain synthetic. Backend owns prompts, schemas, range validation and deterministic constraints. See database/docs/AI_INTEGRATION.md and the local-ai-01 handoff.
+
+## Live retail data
+Use the database `compose.live.yaml` overlay or `scripts/start-live-data.sh`. Flyway V7 adds scoped retailer listings, durable refresh jobs, leaflet links and proportional weight pricing. GVH exact-shop observations feed live comparisons. Developer endpoints under `/api/v1/admin/dev` require ADMIN and CSRF. See [live-data setup and source contracts](https://github.com/ai-hackathon-bp/database/blob/main/docs/LIVE_DATA.md).

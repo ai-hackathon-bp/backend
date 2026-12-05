@@ -1,0 +1,1 @@
+Small public structured-data regression samples fetched 2026-12-05 from official GVH, Lidl, Penny, Auchan, Coop Online and GRoby pages. Prices/dates are historical test fixtures, never seeded as current application data. No private images, authentication or customer data.

@@ -9,6 +9,9 @@ import org.springframework.stereotype.Service;
 public class CatalogService {
   private final Db db;
 
+  @org.springframework.beans.factory.annotation.Value("${app.live.catalog:false}")
+  private boolean live;
+
   public CatalogService(Db db) {
     this.db = db;
   }
@@ -25,8 +28,10 @@ public class CatalogService {
     Db.require(query.length() <= 100 && page >= 0, "Invalid search");
     return db.rows(
         PRODUCTS
-            + " WHERE p.name LIKE ? OR p.category_id=? OR p.id IN (SELECT product_id FROM"
-            + " product_aliases WHERE alias LIKE ?) ORDER BY p.id LIMIT 50 OFFSET ?",
+            + " WHERE "
+            + (live ? "p.synthetic=false AND " : "")
+            + " (p.name LIKE ? OR p.category_id=? OR p.id IN (SELECT product_id FROM"
+            + " product_aliases WHERE alias LIKE ?)) ORDER BY p.id LIMIT 50 OFFSET ?",
         "%" + query + "%",
         ProductNormalizer.category(query),
         "%" + query + "%",
@@ -34,14 +39,21 @@ public class CatalogService {
   }
 
   public List<Candidate> candidates(long user, String category, String intent) {
-    var exact = db.rows("SELECT product_id FROM product_identifiers WHERE value=?", intent);
+    var exact =
+        db.rows(
+            "SELECT product_id FROM product_identifiers i JOIN products p ON p.id=i.product_id"
+                + " WHERE value=?"
+                + (live ? " AND p.synthetic=false" : ""),
+            intent);
     var products =
         exact.isEmpty()
             ? db.rows(
                 PRODUCTS
-                    + " WHERE p.category_id=? OR p.id IN (SELECT product_id FROM product_aliases"
+                    + " WHERE "
+                    + (live ? "p.synthetic=false AND " : "")
+                    + " (p.category_id=? OR p.id IN (SELECT product_id FROM product_aliases"
                     + " WHERE alias=?) OR p.id IN (SELECT product_id FROM user_intent_aliases WHERE"
-                    + " user_id=? AND intent=?) ORDER BY p.id LIMIT 100",
+                    + " user_id=? AND intent=?)) ORDER BY p.id LIMIT 100",
                 category,
                 intent,
                 user,
