@@ -31,7 +31,7 @@ public class SecurityConfig {
       throws Exception {
     var cors = new CorsConfiguration();
     cors.setAllowedOrigins(Arrays.asList(origins.split(",")));
-    cors.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE", "OPTIONS"));
+    cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
     cors.setAllowedHeaders(List.of("Content-Type", "X-CSRF-TOKEN"));
     cors.setAllowCredentials(true);
     var source = new UrlBasedCorsConfigurationSource();

@@ -203,6 +203,12 @@ public class ComparisonService {
                   : "Some prices unknown");
       baskets.add(basket);
     }
+    var prefs = db.rows("SELECT chains,ranking FROM shopping_preferences WHERE list_id=?", Db.id(c,"listId"));
+    String ranking=prefs.isEmpty()?"price":Db.str(prefs.getFirst(),"ranking");
+    if(!prefs.isEmpty()&&!Db.str(prefs.getFirst(),"chains").isBlank()) {
+      var selected=Arrays.asList(Db.str(prefs.getFirst(),"chains").split("\\|"));
+      baskets.removeIf(b->!selected.contains(Db.str((Map<String,Object>)b.get("store"),"chain")));
+    }
     baskets.sort(
         Comparator.<Map<String, Object>, Boolean>comparing(
                 b -> !"FULL_MATCH".equals(b.get("coverage")))
@@ -233,6 +239,12 @@ public class ComparisonService {
           full.size() > 1 && "FULL_MATCH".equals(b.get("coverage"))
               ? Db.money(baseline, "total").subtract(Db.money(b, "total")).max(BigDecimal.ZERO)
               : null);
+    if(!ranking.equals("price")) {
+      double maxPrice=full.stream().mapToDouble(b->Db.money(b,"total").doubleValue()).max().orElse(1);
+      double maxDistance=baskets.stream().mapToDouble(b->((Number)((Map<String,Object>)b.get("store")).get("distanceKm")).doubleValue()).max().orElse(1);
+      baskets.sort(Comparator.<Map<String,Object>,Boolean>comparing(b->!"FULL_MATCH".equals(b.get("coverage")))
+        .thenComparingDouble(b->{double distance=((Number)((Map<String,Object>)b.get("store")).get("distanceKm")).doubleValue();return ranking.equals("nearest")?distance: distance/Math.max(0.001,maxDistance)+(b.get("total")==null?1:Db.money(b,"total").doubleValue()/Math.max(1,maxPrice));}));
+    }
     c.put("shoppingList", list);
     c.put("baskets", baskets);
     c.put("bestTotal", full.isEmpty() ? null : full.getFirst().get("total"));

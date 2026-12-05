@@ -7,3 +7,6 @@ Follow [the full setup and demo guide](https://github.com/ai-hackathon-bp/databa
 For local development, start MariaDB from the sibling `database` checkout, then run `SPRING_PROFILES_ACTIVE=demo COOKIE_SECURE=false ./mvnw spring-boot:run` here. Configure database environment variables when using non-default credentials. A Java 21 JDK is required. Test with `./mvnw -Dapi.version=1.44 verify`; Docker must be running for MariaDB Testcontainers.
 
 [REST API](https://github.com/ai-hackathon-bp/database/blob/main/docs/API.md) · [AI integration](https://github.com/ai-hackathon-bp/database/blob/main/docs/AI_INTEGRATION.md) · [Architecture](https://github.com/ai-hackathon-bp/database/blob/main/docs/ARCHITECTURE.md)
+
+## Guest shopping and preferences
+Apply Flyway V4 and V5 before the mobile frontend. POST /api/v1/auth/guest creates/restores an owner-scoped guest. Recovery cookies are HttpOnly and hashed in MariaDB. Keep COOKIE_SECURE=true for HTTPS deployment; local demo uses false. See docs/handoffs/2026-12-05-mobile-journey.md for API additions and trade-offs.

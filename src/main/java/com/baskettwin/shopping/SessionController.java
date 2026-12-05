@@ -13,10 +13,12 @@ import org.springframework.web.bind.annotation.*;
 public class SessionController {
   private final Db db;
   private final ShoppingService shopping;
+  private final ComparisonService comparisons;
 
-  public SessionController(Db db, ShoppingService shopping) {
+  public SessionController(Db db, ShoppingService shopping, ComparisonService comparisons) {
     this.db = db;
     this.shopping = shopping;
+    this.comparisons = comparisons;
   }
 
   public record Start(@Positive long listId, @Positive long storeId) {}
@@ -36,6 +38,14 @@ public class SessionController {
             u,
             s.listId(),
             s.storeId());
+    var previous=db.rows("SELECT id FROM shopping_comparisons WHERE list_id=? AND user_id=? ORDER BY id DESC LIMIT 1",s.listId(),u);
+    if(!previous.isEmpty()) {
+      var result=comparisons.get(u,Db.id(previous.getFirst(),"id"));
+      for(var entry:(java.util.List<?>)result.get("baskets")) {
+        var basket=(java.util.Map<?,?>)entry;var store=(java.util.Map<?,?>)basket.get("store");
+        if(((Number)store.get("id")).longValue()==s.storeId()) db.update("UPDATE shopping_sessions SET estimated_total=? WHERE id=?",basket.get("total"),id);
+      }
+    }
     db.update(
         "INSERT INTO"
             + " shopping_session_items(session_id,list_item_id,product_id,intent,quantity,unit)"
@@ -49,6 +59,11 @@ public class SessionController {
         u,
         id);
     return get(id);
+  }
+
+  @GetMapping
+  public List<Map<String,Object>> history() {
+    return db.rows("SELECT ss.id,ss.status,ss.estimated_total,st.name store_name FROM shopping_sessions ss JOIN stores st ON st.id=ss.store_id WHERE ss.user_id=? ORDER BY ss.id DESC LIMIT 50",CurrentUser.id());
   }
 
   @GetMapping("/{id}")

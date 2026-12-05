@@ -76,6 +76,23 @@ class ApplicationIntegrationTest {
     demo.history(uid);
   }
 
+  @Test
+  void guestIdentityIsCsrfProtectedDurableAndUpgradeable() throws Exception {
+    mvc.perform(post("/api/v1/auth/guest")).andExpect(status().isForbidden());
+    var created=mvc.perform(post("/api/v1/auth/guest").with(csrf())).andExpect(status().isOk()).andReturn();
+    var guest=json.readTree(created.getResponse().getContentAsString());
+    long id=guest.get("id").asLong();assertTrue(guest.get("guest").asBoolean());
+    String header=created.getResponse().getHeader("Set-Cookie");assertTrue(header.contains("HttpOnly"));
+    String token=header.split(";",2)[0].substring("BT_GUEST=".length());
+    assertNotEquals(token,db.one("SELECT token_hash FROM guest_sessions WHERE user_id=?",id).get("tokenHash"));
+    var restored=mvc.perform(post("/api/v1/auth/guest").cookie(new jakarta.servlet.http.Cookie("BT_GUEST",token)).with(csrf())).andExpect(status().isOk()).andReturn();
+    assertEquals(id,json.readTree(restored.getResponse().getContentAsString()).get("id").asLong());
+    var session=(org.springframework.mock.web.MockHttpSession)restored.getRequest().getSession(false);
+    mvc.perform(post("/api/v1/auth/register").session(session).with(csrf()).contentType("application/json").content(json.writeValueAsString(Map.of("email",UUID.randomUUID()+"@example.invalid","password","Secure-test-password","displayName","Shopper"))))
+      .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(id)).andExpect(jsonPath("$.guest").value(false));
+    assertTrue(db.rows("SELECT * FROM guest_sessions WHERE user_id=?",id).isEmpty());
+  }
+
   @SuppressWarnings("unchecked")
   Map<String, Object> list() {
     var l = shopping.create(uid, null, "shopping-list");
