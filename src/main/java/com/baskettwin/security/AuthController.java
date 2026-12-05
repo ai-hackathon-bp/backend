@@ -28,6 +28,7 @@ public class AuthController {
   private final SecurityContextRepository contexts;
   private final DemoData demo;
   private final boolean demoEnabled;
+  @Value("${app.ai-provider:mock}") private String aiProvider;
   @Value("${server.servlet.session.cookie.secure:true}") private boolean secureCookie;
   private String hash(String token) {
     try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8))); }
@@ -85,7 +86,7 @@ public class AuthController {
 
   @GetMapping("/config")
   public Map<String, Object> config() {
-    return Map.of("demoEnabled", demoEnabled, "aiProvider", "mock");
+    return Map.of("demoEnabled", demoEnabled, "aiProvider", aiProvider);
   }
 
   @PostMapping("/register")

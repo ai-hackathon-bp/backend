@@ -70,7 +70,8 @@ public class ShoppingController {
     String fixture = storage.fixtureFor(f.hash());
     if (fixture != null) storage.requireDemo(CurrentUser.id());
     return shopping.create(
-        CurrentUser.id(), null, "shopping-list".equals(fixture) ? fixture : null);
+        CurrentUser.id(), new com.baskettwin.ai.dto.AiModels.ExtractionInput(
+            "shopping-list".equals(fixture) ? fixture : null, null, f.hash(), storage.read(CurrentUser.id(), f.id())));
   }
 
   @GetMapping("/shopping-lists")

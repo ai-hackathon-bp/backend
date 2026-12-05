@@ -20,7 +20,10 @@ public final class AiModels {
     }
   }
 
-  public record ExtractionInput(String fixture, String manualText, String fileHash) {}
+  public record ExtractionInput(String fixture, String manualText, String fileHash, byte[] image) {
+    public ExtractionInput(String fixture, String manualText, String fileHash) { this(fixture, manualText, fileHash, null); }
+    @Override public String toString() { return "ExtractionInput[private input]"; }
+  }
 
   public record Intention(
       String rawText,
@@ -75,7 +78,13 @@ public final class AiModels {
       String brandHint,
       List<String> dietaryConstraints,
       List<Candidate> candidates,
-      Long explicitProductId) {}
+      Long explicitProductId,
+      String description) {
+    public MatchingInput(String intent, String brandHint, List<String> dietaryConstraints,
+        List<Candidate> candidates, Long explicitProductId) {
+      this(intent, brandHint, dietaryConstraints, candidates, explicitProductId, intent);
+    }
+  }
 
   public record ProductMatch(
       Candidate preferred,

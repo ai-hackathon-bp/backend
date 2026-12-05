@@ -68,7 +68,7 @@ public class ReceiptService {
       r.put("duplicate", true);
       return r;
     }
-    var x = extraction.extract(new ExtractionInput(fixture, null, hash));
+    var x = extraction.extract(new ExtractionInput(fixture, null, hash, file == null ? null : storage.read(user, file.id())));
     long id =
         db.insert(
             "INSERT INTO"

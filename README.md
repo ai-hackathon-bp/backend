@@ -1,6 +1,6 @@
 # BasketTwin backend
 
-Java 21, Spring Boot, Maven, MariaDB and Flyway. Owns the shopping calculation, authenticated receipt feedback loop, private uploads and persistent Digital Twin. Five AI interfaces use deterministic mocks.
+Java 21, Spring Boot, Maven, MariaDB and Flyway. Owns the shopping calculation, authenticated receipt feedback loop, private uploads and persistent Digital Twin. Five provider interfaces support local Ollama extraction/matching and deterministic evidence/pricing rules; explicit mock mode remains available for tests.
 
 Follow [the full setup and demo guide](https://github.com/ai-hackathon-bp/database) to clone all three repositories side by side and run Docker Compose. Compose applies the authoritative migrations in `src/main/resources/db/migration` automatically.
 
@@ -10,3 +10,6 @@ For local development, start MariaDB from the sibling `database` checkout, then 
 
 ## Guest shopping and preferences
 Apply Flyway V4 and V5 before the mobile frontend. POST /api/v1/auth/guest creates/restores an owner-scoped guest. Recovery cookies are HttpOnly and hashed in MariaDB. Keep COOKIE_SECURE=true for HTTPS deployment; local demo uses false. See docs/handoffs/2026-12-05-mobile-journey.md for API additions and trade-offs.
+
+## Local AI
+Use AI_PROVIDER=ollama through the database local-AI startup script. Actual owner-authorized images go to private Ollama; explicit examples remain synthetic. Backend owns prompts, schemas, range validation and deterministic constraints. See database/docs/AI_INTEGRATION.md and the local-ai-01 handoff.

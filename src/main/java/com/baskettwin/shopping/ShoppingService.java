@@ -62,14 +62,22 @@ public class ShoppingService {
           candidates.stream().filter(c -> Db.id(c, "itemId") == Db.id(i, "id")).toList());
     }
     list.put("items", items);
+    list.put("extraction", Map.of("provider", Db.str(list, "extractionProvider"),
+        "mocked", Db.bool(list, "extractionMocked"), "warning", Db.str(list, "extractionWarning")));
     return list;
   }
 
   @Transactional
   public Map<String, Object> create(long user, String text, String fixture) {
-    var result = extraction.extract(new ExtractionInput(fixture, text, null));
+    return create(user, new ExtractionInput(fixture, text, null));
+  }
+  @Transactional
+  public Map<String, Object> create(long user, ExtractionInput input) {
+    var result = extraction.extract(input);
     long id =
         db.insert("INSERT INTO shopping_lists(user_id,title) VALUES(?,'My shopping list')", user);
+    db.update("UPDATE shopping_lists SET extraction_provider=?,extraction_mocked=?,extraction_warning=? WHERE id=?",
+        result.metadata().provider(), result.metadata().mocked(), result.metadata().warning(), id);
     for (var i : result.items())
       db.update(
           "INSERT INTO"
@@ -154,6 +162,7 @@ public class ShoppingService {
 
   @Transactional
   public Map<String, Object> resolve(long user, long id) {
+    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(155).toNanos();
     get(user, id);
     var items = db.rows("SELECT * FROM shopping_list_items WHERE list_id=?", id);
     Db.require(
@@ -164,6 +173,8 @@ public class ShoppingService {
             db.one("SELECT dietary_constraints FROM user_settings WHERE user_id=?", user),
             "dietaryConstraints");
     for (var i : items) {
+      if (System.nanoTime() > deadline) throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "Product matching took too long. Choose catalog products manually or split the list and retry.");
       var constraints =
           Arrays.stream((global + "," + Db.str(i, "dietaryConstraints")).split(","))
               .map(String::trim)
@@ -176,7 +187,8 @@ public class ShoppingService {
       var match =
           matching.match(
               new MatchingInput(
-                  Db.str(i, "intent"), Db.str(i, "brandHint"), constraints, candidates, explicit));
+                  Db.str(i, "intent"), Db.str(i, "brandHint"), constraints, candidates, explicit,
+                  Db.str(i, "rawText") + "; requested " + i.get("quantity") + " " + Db.str(i, "unit")));
       if (explicit != null)
         Db.require(
             match.preferred() != null && match.preferred().productId() == explicit,
