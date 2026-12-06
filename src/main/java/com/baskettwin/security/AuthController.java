@@ -1,5 +1,7 @@
 package com.baskettwin.security;
 
+import com.baskettwin.common.SearchDefaults;
+
 import com.baskettwin.common.Db;
 import com.baskettwin.config.DemoData;
 import com.baskettwin.user.UserRepository;
@@ -204,9 +206,8 @@ public class AuthController {
   private void initialize(long id) {
     db.update("INSERT INTO user_settings(user_id) VALUES(?)", id);
     db.update(
-        "INSERT INTO user_locations(user_id,label,latitude,longitude) VALUES(?,'Budapest · District"
-            + " V',47.4979,19.0402)",
-        id);
+        "INSERT INTO user_locations(user_id,label,latitude,longitude) VALUES(?,'Budapest',?,?)",
+        id, SearchDefaults.LATITUDE, SearchDefaults.LONGITUDE);
     db.update("INSERT INTO digital_twins(user_id) VALUES(?)", id);
   }
 

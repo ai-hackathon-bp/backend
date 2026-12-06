@@ -1,5 +1,7 @@
 package com.baskettwin.store;
 
+import com.baskettwin.common.SearchDefaults;
+
 import com.baskettwin.common.Db;
 import java.util.*;
 import org.springframework.web.bind.annotation.*;
@@ -17,9 +19,9 @@ public class StoreController {
 
   @GetMapping("/nearby")
   public List<Map<String, Object>> nearby(
-      @RequestParam(defaultValue = "47.4979") double latitude,
-      @RequestParam(defaultValue = "19.0402") double longitude,
-      @RequestParam(defaultValue = "3") double radius) {
+      @RequestParam(defaultValue = "" + SearchDefaults.LATITUDE) double latitude,
+      @RequestParam(defaultValue = "" + SearchDefaults.LONGITUDE) double longitude,
+      @RequestParam(defaultValue = "" + SearchDefaults.RADIUS_KM) double radius) {
     return stores.nearby(latitude, longitude, radius);
   }
 

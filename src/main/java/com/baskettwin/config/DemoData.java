@@ -1,5 +1,7 @@
 package com.baskettwin.config;
 
+import com.baskettwin.common.SearchDefaults;
+
 import com.baskettwin.common.Db;
 import com.baskettwin.digitaltwin.TwinService;
 import java.util.*;
@@ -122,8 +124,8 @@ public class DemoData implements ApplicationRunner {
           (s - 1) % 11 + 1,
           chains[(s - 1) % 11] + " · Demo " + (char) ('A' + s - 1),
           "Synthetic location " + s + ", District V",
-          47.4979 + (s % 4 - 1.5) * .004,
-          19.0402 + (s / 4 - 1) * .006);
+          SearchDefaults.LATITUDE + (s % 4 - 1.5) * .004,
+          SearchDefaults.LONGITUDE + (s / 4 - 1) * .006);
     int[][] prices = {
       {695, 500, 1500, 800}, {595, 400, 1300, 700}, {645, 450, 1400, 750}, {695, 500, 1500, 800}
     };

@@ -1,5 +1,7 @@
 package com.baskettwin.config;
 
+import com.baskettwin.common.SearchDefaults;
+
 import com.baskettwin.common.Db;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
@@ -41,8 +43,8 @@ public class AdminBootstrap implements ApplicationRunner {
     db.update("INSERT INTO user_settings(user_id) VALUES(?)", u);
     db.update(
         "INSERT INTO user_locations(user_id,label,latitude,longitude)"
-            + " VALUES(?,'Budapest',47.4979,19.0402)",
-        u);
+            + " VALUES(?,'Budapest',?,?)",
+        u, SearchDefaults.LATITUDE, SearchDefaults.LONGITUDE);
     db.update("INSERT INTO digital_twins(user_id) VALUES(?)", u);
   }
 }
