@@ -42,6 +42,11 @@ public class ComparisonService {
   }
 
   public Map<String, Object> create(long user, long list, double lat, double lon, double radius) {
+    return createProgressive(user, list, lat, lon, radius, ignored -> {});
+  }
+
+  public Map<String, Object> createProgressive(long user, long list, double lat, double lon,
+      double radius, java.util.function.Consumer<Map<String, Object>> progress) {
     var l = shopping.get(user, list);
     Db.require("RESOLVED".equals(l.get("status")), "Resolve products before comparing");
     stores.nearby(lat, lon, radius);
@@ -54,7 +59,7 @@ public class ComparisonService {
             lat,
             lon,
             radius);
-    return calculate(user, id, true);
+    return calculate(user, id, true, progress);
   }
 
   public Map<String, Object> get(long user, long id) {
@@ -63,6 +68,12 @@ public class ComparisonService {
 
   @SuppressWarnings("unchecked")
   private Map<String, Object> calculate(long user, long id, boolean refresh) {
+    return calculate(user, id, refresh, ignored -> {});
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> calculate(long user, long id, boolean refresh,
+      java.util.function.Consumer<Map<String, Object>> progress) {
     var c = db.one("SELECT * FROM shopping_comparisons WHERE id=? AND user_id=?", id, user);
     var list = shopping.get(user, Db.id(c, "listId"));
     var items = (List<Map<String, Object>>) list.get("items");
@@ -81,6 +92,10 @@ public class ComparisonService {
       var selected = Arrays.asList(Db.str(prefs.getFirst(), "chains").split("\\|"));
       nearby.removeIf(s -> !selected.contains(Db.str(s, "chain")));
     }
+    c.put("shoppingList", list);
+    c.put("rankingMode", mode);
+    c.put("baskets", List.of());
+    progress.accept(new LinkedHashMap<>(c));
     var warnings = new ArrayList<String>();
     var pool = engine.load(items, nearby);
     if (refresh) {
@@ -90,7 +105,18 @@ public class ComparisonService {
               nearby.stream().map(s -> Db.id(s, "id")).toList()));
       pool = engine.load(items, nearby);
     }
-    var baskets = engine.build(user, id, items, nearby, pool, refresh, warnings);
+    var completed = new ArrayList<Map<String, Object>>();
+    var baskets = engine.build(user, id, items, nearby, pool, refresh, warnings, basket -> {
+      completed.add(basket);
+      // Ranking mutates basket-level fields. Publish independent snapshots, never a live list.
+      var ranked = new ArrayList<Map<String, Object>>();
+      completed.forEach(b -> ranked.add(new LinkedHashMap<>(b)));
+      ranking.rank(ranked, mode);
+      var partial = new LinkedHashMap<>(c);
+      partial.put("baskets", List.copyOf(ranked));
+      partial.put("quoteWarnings", List.copyOf(warnings));
+      progress.accept(partial);
+    });
     ranking.rank(baskets, mode);
     var full =
         baskets.stream()

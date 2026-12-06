@@ -199,6 +199,13 @@ public class StoreBaskets {
       Pool pool,
       boolean fetch,
       List<String> warnings) {
+    return build(user, comparison, items, stores, pool, fetch, warnings, ignored -> {});
+  }
+
+  public List<Map<String, Object>> build(long user, long comparison,
+      List<Map<String, Object>> items, List<Map<String, Object>> stores, Pool pool,
+      boolean fetch, List<String> warnings,
+      java.util.function.Consumer<Map<String, Object>> progress) {
     long twin = Db.id(db.one("SELECT version FROM digital_twins WHERE user_id=?", user), "version"),
         catalog = Db.id(db.one("SELECT version FROM catalog_revision WHERE id=1"), "version");
     String global =
@@ -541,7 +548,9 @@ public class StoreBaskets {
             "alternatives", alternatives.stream().limit(8).map(o -> o.get("product")).toList());
         lines.add(line);
       }
-      baskets.add(summarize(store, lines));
+      var basket = summarize(store, lines);
+      baskets.add(basket);
+      progress.accept(basket);
     }
     return baskets;
   }

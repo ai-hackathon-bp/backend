@@ -155,6 +155,18 @@ class ApplicationIntegrationTest {
   }
 
   @Test
+  void progressiveSnapshotsContainRealBasketsAndRemainStable() {
+    var l = list();
+    var snapshots = new ArrayList<Map<String, Object>>();
+    var result = compare.createProgressive(uid, Db.id(l, "id"), 47.49999785810986, 19.058308471078377, 1, snapshots::add);
+    assertTrue(baskets(result).size() > 1);
+    assertEquals(baskets(result).size() + 1, snapshots.size());
+    for (int i = 0; i < snapshots.size(); i++) assertEquals(i, baskets(snapshots.get(i)).size());
+    assertEquals(baskets(result).stream().map(b -> b.get("total")).toList(), baskets(snapshots.getLast()).stream().map(b -> b.get("total")).toList());
+    assertNull(snapshots.getFirst().get("savings"));
+  }
+
+  @Test
   void completeBasketRankingNeverRewardsMissingPrices() {
     var l = list();
     var c = compare.create(uid, Db.id(l, "id"), 47.4979, 19.0402, 3);
