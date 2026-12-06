@@ -57,6 +57,11 @@ public class ReceiptService {
 
   public Map<String, Object> scan(
       long user, Long session, UploadStorage.StoredFile file, String fixture) {
+    return scan(user, session, file, fixture, false);
+  }
+
+  public Map<String, Object> scan(long user, Long session, UploadStorage.StoredFile file,
+      String fixture, boolean automatic) {
     if (session != null)
       db.one("SELECT id FROM shopping_sessions WHERE id=? AND user_id=?", session, user);
     String hash =
@@ -68,7 +73,7 @@ public class ReceiptService {
                 : storage.fixtureHash(fixture));
     var existing = db.rows("SELECT id FROM receipts WHERE user_id=? AND file_hash=?", user, hash);
     if (!existing.isEmpty()) {
-      var r = get(user, Db.id(existing.getFirst(), "id"));
+      var r = automatic ? acceptAutomatically(user, Db.id(existing.getFirst(), "id")) : get(user, Db.id(existing.getFirst(), "id"));
       r.put("duplicate", true);
       return r;
     }
@@ -83,7 +88,7 @@ public class ReceiptService {
           var duplicate =
               db.rows("SELECT id FROM receipts WHERE user_id=? AND file_hash=?", user, hash);
           if (!duplicate.isEmpty()) {
-            var receipt = get(user, Db.id(duplicate.getFirst(), "id"));
+            var receipt = automatic ? acceptAutomatically(user, Db.id(duplicate.getFirst(), "id")) : get(user, Db.id(duplicate.getFirst(), "id"));
             receipt.put("duplicate", true);
             return receipt;
           }
@@ -119,8 +124,41 @@ public class ReceiptService {
                 l.barcode(),
                 l.confidence());
           reconcile(user, id);
-          return get(user, id);
+          return automatic ? acceptAutomatically(user, id) : get(user, id);
         });
+  }
+
+  /** Accept extraction without claiming a human reviewed it. Unknown products remain unknown. */
+  public Map<String, Object> acceptAutomatically(long user, long id) {
+    return tx.execute(transaction -> {
+      db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
+      db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
+      var receipt = db.one("SELECT * FROM receipts WHERE id=? AND user_id=? FOR UPDATE", id, user);
+      if ("CONFIRMED".equals(receipt.get("status"))) return get(user, id);
+      var lines = db.rows("SELECT * FROM receipt_items WHERE receipt_id=?", id);
+      if (lines.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+          "No receipt items could be read. Try a clearer image.");
+      for (var line : lines) {
+        if (line.get("productId") != null) continue;
+        String barcode = Db.str(line, "barcode");
+        var matches = barcode.isBlank() ? List.<Map<String,Object>>of()
+            : db.rows("SELECT DISTINCT product_id id FROM product_identifiers WHERE value=?", barcode);
+        if (matches.isEmpty()) {
+          String name = Db.str(line, "normalizedDescription");
+          String raw = Db.str(line, "rawDescription");
+          String normalized = com.baskettwin.product.ProductNormalizer.normalize(name.isBlank() ? raw : name);
+          if (!normalized.isBlank()) matches = db.rows(
+              "SELECT DISTINCT p.id FROM products p WHERE p.merged_into_product_id IS NULL AND (p.normalized_name=? OR p.name=? OR p.name=? OR p.id IN (SELECT product_id FROM product_aliases WHERE alias=? OR alias=?)) LIMIT 2",
+              normalized, name, raw, raw, normalized);
+        }
+        // No preference-driven guesses: a receipt is evidence of what was actually bought.
+        var ids = matches.stream().map(m -> canonical.canonical(Db.id(m, "id"))).distinct().toList();
+        if (ids.size() == 1) db.update("UPDATE receipt_items SET product_id=? WHERE id=?", ids.getFirst(), line.get("id"));
+      }
+      reconcile(user, id);
+      return confirmInternal(user, id, Db.id(receipt, "version"), true);
+    });
   }
 
   public Map<String, Object> get(long user, long id) {
@@ -301,6 +339,10 @@ public class ReceiptService {
 
   @Transactional
   public Map<String, Object> confirm(long user, long id, long expectedVersion) {
+    return confirmInternal(user, id, expectedVersion, false);
+  }
+
+  private Map<String, Object> confirmInternal(long user, long id, long expectedVersion, boolean automatic) {
     db.one("SELECT version FROM catalog_revision WHERE id=1 FOR UPDATE");
 
     db.one("SELECT id FROM users WHERE id=? FOR UPDATE", user);
@@ -321,12 +363,13 @@ public class ReceiptService {
                 + " si.id=m.session_item_id WHERE i.receipt_id=?",
             id);
     Db.require(
-        !lines.isEmpty() && !Db.str(r, "storeName").isBlank(), "Review the receipt details first");
+        !lines.isEmpty() && (automatic || !Db.str(r, "storeName").isBlank()), "Review the receipt details first");
     BigDecimal sum =
         lines.stream().map(l -> Db.money(l, "lineTotal")).reduce(BigDecimal.ZERO, BigDecimal::add);
-    Db.require(
-        sum.subtract(Db.money(r, "total")).abs().compareTo(new BigDecimal("1.00")) <= 0,
-        "Receipt total must equal reviewed line totals (within 1 HUF rounding)");
+    boolean totalsMatch = sum.subtract(Db.money(r, "total")).abs().compareTo(new BigDecimal("1.00")) <= 0;
+    if (!automatic) Db.require(totalsMatch, "Receipt total must equal reviewed line totals (within 1 HUF rounding)");
+    if (automatic && !totalsMatch) db.update(
+        "UPDATE receipts SET warning=CONCAT(LEFT(COALESCE(warning,''),850), ' Extracted total differs from line totals; original amounts retained.') WHERE id=?", id);
     for (var line : lines) {
       String status = Db.str(line, "status");
       if (List.of("EXACT_MATCH", "EQUIVALENT_PRODUCT", "SUBSTITUTION", "UNPLANNED_PURCHASE")
@@ -369,14 +412,12 @@ public class ReceiptService {
           Db.id(line, "id"));
     }
     db.update(
-        "UPDATE receipts SET status='CONFIRMED',confirmed_at=CURRENT_TIMESTAMP(6),version=version+1"
+        "UPDATE receipts SET status='CONFIRMED',confirmation_mode=?,confirmed_at=CURRENT_TIMESTAMP(6),version=version+1"
             + " WHERE id=?",
-        id);
+        automatic ? "AUTOMATIC" : "MANUAL", id);
     db.update(
-        "INSERT INTO preference_events(user_id,receipt_id,description) VALUES(?,?,'Confirmed"
-            + " receipt updated observed product preferences.')",
-        user,
-        id);
+        "INSERT INTO preference_events(user_id,receipt_id,description) VALUES(?,?,?)",
+        user, id, automatic ? "Automatically processed receipt updated observed product preferences." : "Confirmed receipt updated observed product preferences.");
     if (r.get("sessionId") != null) {
       db.update(
           "UPDATE shopping_sessions SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP(6) WHERE"

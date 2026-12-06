@@ -155,6 +155,43 @@ class ApplicationIntegrationTest {
   }
 
   @Test
+  void automaticReceiptRetainsAmountsMatchesExactProductsAndDeduplicates() {
+    var draft = receipts.scan(uid, null, null, "pepsi-1");
+    long id = Db.id(draft, "id");
+    db.update("UPDATE receipts SET total=629 WHERE id=?", id);
+    db.update("UPDATE receipt_items SET product_id=NULL WHERE receipt_id=?", id);
+    assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> receipts.confirm(uid, id));
+    var saved = receipts.acceptAutomatically(uid, id);
+    assertEquals("CONFIRMED", saved.get("status"));
+    assertEquals("AUTOMATIC", saved.get("confirmationMode"));
+    assertEquals(new BigDecimal("629.00"), saved.get("total"));
+    assertTrue(Db.str(saved, "warning").contains("original amounts retained"));
+    var line = db.one("SELECT * FROM receipt_items WHERE receipt_id=?", id);
+    assertEquals(new BigDecimal("599.00"), line.get("lineTotal"));
+    assertEquals(2L, Db.id(line, "productId"));
+    assertEquals(id, Db.id(receipts.scan(uid, null, null, "pepsi-1", true), "id"));
+    assertEquals(1, db.rows("SELECT id FROM purchase_events WHERE receipt_id=?", id).size());
+  }
+
+  @Test
+  void automaticUnknownLinesStaySavedWithoutInventedLearningAndUnreadableImagesRollback() {
+    var draft = receipts.scan(uid, null, null, "pepsi-1");
+    long id = Db.id(draft, "id");
+    db.update("UPDATE receipt_items SET product_id=NULL,barcode=NULL,raw_description='Unidentified receipt line',normalized_description='unidentified receipt line' WHERE receipt_id=?", id);
+    var saved = receipts.acceptAutomatically(uid, id);
+    assertEquals("CONFIRMED", saved.get("status"));
+    assertTrue(db.rows("SELECT id FROM purchase_events WHERE receipt_id=?", id).isEmpty());
+    assertEquals("UNKNOWN", db.one("SELECT m.status FROM receipt_item_matches m JOIN receipt_items i ON i.id=m.receipt_item_id WHERE i.receipt_id=?", id).get("status"));
+    int count = db.rows("SELECT id FROM receipts WHERE user_id=?", uid).size();
+    assertEquals(422, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> receipts.scan(uid, null, null, null, true)).getStatusCode().value());
+    assertEquals(count, db.rows("SELECT id FROM receipts WHERE user_id=?", uid).size());
+    assertEquals(404, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+        () -> receipts.acceptAutomatically(uid + 99999, id)).getStatusCode().value());
+  }
+
+  @Test
   void progressiveSnapshotsContainRealBasketsAndRemainStable() {
     var l = list();
     var snapshots = new ArrayList<Map<String, Object>>();

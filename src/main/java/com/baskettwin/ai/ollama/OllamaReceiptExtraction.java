@@ -47,7 +47,7 @@ public class OllamaReceiptExtraction implements ReceiptExtractionProvider {
     return new ReceiptExtraction(AiJson.text(r, "storeName", 150, true), null, purchased, "HUF",
         AiJson.decimal(r, "total", BigDecimal.ZERO, new BigDecimal("100000000")), items,
         new Metadata(.5, client.provider(), false, List.of(), true, "REVIEW_REQUIRED",
-            "Read by AI. Check all amounts and choose catalog products before confirming. Confidence is not calibrated."
-            + (unknownDate ? " Date unreadable: today's date is a placeholder; correct it." : "")));
+            "AI transcription. Amounts and catalog matches may be imperfect; confidence is not calibrated."
+            + (unknownDate ? " Date unreadable: upload date used as a placeholder." : "")));
   }
 }

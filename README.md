@@ -35,3 +35,5 @@ V16–V18 add audited canonical identity, independent assortment evidence and co
 V19 improves Hungarian broad-list recommendations and preserves explicit product types/flavors. The live overlay enables a separate planning-price fallback (`PLANNING_ESTIMATES_ENABLED`): eligible exact-product retailer medians with bounded chain calibration, clearly marked estimates and unconfirmed assortment/deposits. It never writes invented observations. See [ADR-0005](https://github.com/ai-hackathon-bp/database/blob/main/docs/decisions/ADR-0005-planning-recommendations.md).
 
 Progressive map searches use owner-scoped background jobs. API, deployment order, limits and validation: [progressive comparison handoff](docs/handoffs/2026-12-06-progressive-comparison-08.md).
+
+Receipt uploads now save automatically via `/receipts/ingest`; V20 records machine acceptance separately from manual review. Deployment and API details: [automatic receipt handoff](docs/handoffs/2026-12-06-automatic-receipts-08.md).

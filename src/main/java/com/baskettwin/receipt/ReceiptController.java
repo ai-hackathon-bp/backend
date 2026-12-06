@@ -26,6 +26,10 @@ public class ReceiptController {
       @RequestPart(required = false) MultipartFile file,
       @RequestParam(required = false) String fixture,
       @RequestParam(required = false) Long sessionId) {
+    return extract(file, fixture, sessionId, false);
+  }
+
+  private Map<String, Object> extract(MultipartFile file, String fixture, Long sessionId, boolean automatic) {
     long u = CurrentUser.id();
     if (fixture != null) storage.requireDemo(u);
     var f = file == null ? null : storage.save(u, file);
@@ -33,14 +37,23 @@ public class ReceiptController {
       fixture = storage.fixtureFor(f.hash());
       if (fixture != null) storage.requireDemo(u);
     }
-    return receipts.scan(u, sessionId, f, fixture);
+    return receipts.scan(u, sessionId, f, fixture, automatic);
+  }
+
+  @PostMapping(value = "/ingest", consumes = "multipart/form-data")
+  public Map<String, Object> ingest(
+      @RequestPart(required = false) MultipartFile file,
+      @RequestParam(required = false) String fixture,
+      @RequestParam(required = false) Long sessionId) {
+    Db.require(file != null || fixture != null, "Upload a receipt image");
+    return extract(file, fixture, sessionId, true);
   }
 
   @GetMapping
   public List<Map<String, Object>> list(@RequestParam(defaultValue = "0") int page) {
     Db.require(page >= 0, "Invalid page");
     return db.rows(
-        "SELECT id,store_name,total,purchased_at,status,mocked FROM receipts WHERE user_id=? ORDER"
+        "SELECT id,store_name,total,purchased_at,status,mocked,confirmation_mode FROM receipts WHERE user_id=? ORDER"
             + " BY id DESC LIMIT 50 OFFSET ?",
         CurrentUser.id(),
         page * 50);
